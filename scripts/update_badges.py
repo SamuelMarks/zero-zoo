@@ -37,6 +37,9 @@ def update_readme_badges(
 ) -> bool:
     """Update test and doc coverage badges in `README.md` if present.
 
+    Matches both `test_coverage-` / `coverage-` and `doc_coverage-` / `docs-`
+    shields.io badge patterns.
+
     Args:
         readme_path: Path to the `README.md` file.
         test_cov: Test coverage percentage to display.
@@ -52,13 +55,13 @@ def update_readme_badges(
     test_color = get_color(test_cov)
     doc_color = get_color(doc_cov)
     updated = re.sub(
-        r"coverage-\d+(?:\.\d+)?%25-[a-z]+",
-        f"coverage-{int(test_cov)}%25-{test_color}",
+        r"((?:test_)?coverage-)\d+(?:\.\d+)?%25-[a-z]+",
+        rf"\g<1>{int(test_cov)}%25-{test_color}",
         content,
     )
     updated = re.sub(
-        r"docs-\d+(?:\.\d+)?%25-[a-z]+",
-        f"docs-{int(doc_cov)}%25-{doc_color}",
+        r"((?:doc_coverage|docs)-)\d+(?:\.\d+)?%25-[a-z]+",
+        rf"\g<1>{int(doc_cov)}%25-{doc_color}",
         updated,
     )
     if updated != content:

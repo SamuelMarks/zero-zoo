@@ -40,7 +40,7 @@ from zero_zoo.matrix_runner import check_equivalence
 
 @pytest.mark.torch
 def test_pytorch_cnn() -> None:
-    """Verify Zero PyTorch and reference PyTorch CNN forward passes."""
+    """Verify Zero PyTorch and reference PyTorch CNN forward passes and equivalence."""
     pt_native = get_native_pytorch_cnn()
     pt_zero = get_zero_pytorch_cnn()
     pt_alias = get_pytorch_cnn()
@@ -53,11 +53,13 @@ def test_pytorch_cnn() -> None:
     assert out_native.shape == (4, 2)
     assert out_zero.shape == (4, 2)
     assert out_alias.shape == (4, 2)
+    assert check_equivalence(out_native, out_zero)
+    assert check_equivalence(out_native, out_alias)
 
 
 @pytest.mark.tf
 def test_keras_and_tensorflow_cnn() -> None:
-    """Verify Zero Keras and Zero TensorFlow CNN forward passes."""
+    """Verify Zero Keras and Zero TensorFlow CNN forward passes and equivalence."""
     k_native = get_native_keras_cnn()
     k_zero = get_zero_keras_cnn()
     k_alias = get_keras_cnn()
@@ -70,11 +72,14 @@ def test_keras_and_tensorflow_cnn() -> None:
     assert zero_keras.ops.shape(out_k_native) == (4, 2)
     assert zero_keras.ops.shape(out_k_zero) == (4, 2)
     assert zero_keras.ops.shape(out_k_alias) == (4, 2)
+    assert check_equivalence(out_k_native, out_k_zero)
+    assert check_equivalence(out_k_native, out_k_alias)
 
     tf_cnn = get_zero_tensorflow_cnn()
     x_tf = ztf.ones((4, 4, 4, 1))
     out_tf = tf_cnn(x_tf)
     assert out_tf.shape == (4, 2)
+    assert check_equivalence(out_tf, [[5.0, 5.0]] * 4)
 
 
 @pytest.mark.jax
@@ -87,7 +92,7 @@ def test_jax_cnn() -> None:
     params_native = init_native(key)
     params_zero = init_zero(key)
 
-    x = as_jax(jnp.ones((4, 4, 4, 1)))
+    x = as_jax(jnp.arange(64, dtype=jnp.float32)).reshape((4, 4, 4, 1)) * 0.1
     out_train_native = fwd_native(params_native, x, is_training=True)
     out_eval_native = fwd_native(params_native, x, is_training=False)
     out_train_zero = fwd_zero(params_zero, x, is_training=True)
@@ -97,6 +102,7 @@ def test_jax_cnn() -> None:
     assert out_eval_native.shape == (4, 2)
     assert check_equivalence(out_train_native, out_train_zero)
     assert check_equivalence(out_eval_native, out_eval_zero)
+    assert not check_equivalence(out_train_native, out_eval_native)
 
 
 @pytest.mark.jax
@@ -106,7 +112,7 @@ def test_flax_cnn() -> None:
     flax_zero = get_zero_flax_linen_cnn()
     flax_alias = get_flax_cnn()
 
-    x = as_jax(jnp.ones((4, 4, 4, 1)))
+    x = as_jax(jnp.arange(64, dtype=jnp.float32)).reshape((4, 4, 4, 1)) * 0.1
     key = as_jax(random.PRNGKey(0))
     params = flax_native.init(key, x)
     out_apply = flax_native.apply(params, x, use_running_average=True)
@@ -116,6 +122,8 @@ def test_flax_cnn() -> None:
     assert out_apply.shape == (4, 2)
     assert out_direct.shape == (4, 2)
     assert out_alias.shape == (4, 2)
+    assert check_equivalence(out_apply, out_alias)
+    assert not check_equivalence(out_apply, out_direct)
 
     nnx_native_cls = get_native_flax_nnx_cnn()
     nnx_zero_cls = get_zero_flax_nnx_cnn()
@@ -126,11 +134,12 @@ def test_flax_cnn() -> None:
     out_nnx_zero = nnx_zero(x, use_running_average=False)
     assert out_nnx_native.shape == (4, 2)
     assert check_equivalence(out_nnx_native, out_nnx_zero)
+    assert check_equivalence(out_nnx_native, out_direct)
 
 
 @pytest.mark.mlx
 def test_mlx_cnn() -> None:
-    """Verify Zero MLX and reference MLX CNN forward passes."""
+    """Verify Zero MLX and reference MLX CNN forward passes and equivalence."""
     mlx_native = get_native_mlx_cnn()
     mlx_zero = get_zero_mlx_cnn()
 
@@ -140,6 +149,7 @@ def test_mlx_cnn() -> None:
 
     assert out_native.shape == (4, 2)
     assert out_zero.shape == (4, 2)
+    assert check_equivalence(out_native, out_zero)
 
 
 @pytest.mark.pax
@@ -158,6 +168,7 @@ def test_pax_cnn() -> None:
     assert out_zero.shape == (4, 2)
     assert out_lazy.shape == (4, 2)
     assert check_equivalence(out_native, out_zero)
+    assert check_equivalence(out_native, out_lazy)
 
 
 def test_cnn_edge_cases() -> None:

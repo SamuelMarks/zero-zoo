@@ -33,6 +33,8 @@ def test_update_badges() -> None:
         readme_lines = [
             "![cov](https://img.shields.io/badge/coverage-80%25-yellowgreen)",
             "![docs](https://img.shields.io/badge/docs-90%25-green)",
+            "![tcov](https://img.shields.io/badge/test_coverage-80%25-yellowgreen)",
+            "![dcov](https://img.shields.io/badge/doc_coverage-90%25-green)",
         ]
         readme.write_text(NL.join(readme_lines), encoding="utf-8")
         assert (
@@ -42,6 +44,8 @@ def test_update_badges() -> None:
         text = readme.read_text(encoding="utf-8")
         assert "coverage-100%25-brightgreen" in text
         assert "docs-100%25-brightgreen" in text
+        assert "test_coverage-100%25-brightgreen" in text
+        assert "doc_coverage-100%25-brightgreen" in text
 
         # Second call when already up-to-date exercises the unchanged branch
         assert (
@@ -53,11 +57,15 @@ def test_update_badges() -> None:
 
 
 def test_check_compliance() -> None:
-    """Test `check_compliance` with missing, passing, and failing plan files."""
+    """Test `check_compliance` with missing, passing, empty, and failing files."""
     with tempfile.TemporaryDirectory() as tmpdir:
         missing_plan = Path(tmpdir) / "NONEXISTENT.md"
         todo_file = Path(tmpdir) / "TODO.md"
         assert check_compliance.main([str(missing_plan)]) == 0
+
+        empty_todo = Path(tmpdir) / "EMPTY_TODO.md"
+        empty_todo.write_text("   ", encoding="utf-8")
+        assert check_compliance.main([str(missing_plan), str(empty_todo)]) == 1
 
         valid_plan = Path(tmpdir) / "SEMANTIC_PLAN.md"
         valid_plan.write_text("Requires `get_zero_pytorch_mlp`.", encoding="utf-8")
@@ -123,20 +131,51 @@ def test_check_docs() -> None:
 
 
 def test_check_deps() -> None:
-    """Test `check_deps` on clean files and disallowed imports/requirements."""
+    """Test `check_deps` on clean files, parity exceptions, and disallowed deps."""
     assert check_deps.main(["src/zero_zoo", "scripts", "tests"]) == 0
     assert check_deps.main() == 0
+
+    assert check_deps.is_parity_test_file(Path("tests/test_parity.py")) is True
+    assert check_deps.is_parity_test_file(Path("tests/test_mlp_parity.py")) is True
+    assert check_deps.is_parity_test_file(Path("tests/parity/test_models.py")) is True
+    assert check_deps.is_parity_test_file(Path("tests/test_mlp.py")) is False
+    assert check_deps.is_parity_test_file(Path("src/zero_zoo/mlp.py")) is False
+    assert check_deps.is_parity_test_file(Path("scripts/check_deps.py")) is False
 
     with tempfile.TemporaryDirectory() as tmpdir:
         bad_py = Path(tmpdir) / "bad_import.py"
         bad_py_lines = [
             '"""Doc."""',
+            "import importlib",
             "import disallowed_pkg",
             "from another_bad import item",
             "from . import rel",
+            "importlib.import_module('numpy')",
+            "__import__('jax')",
+            "importlib.import_module('math')",
         ]
         bad_py.write_text(NL.join(bad_py_lines), encoding="utf-8")
         assert check_deps.main([str(bad_py), str(Path(tmpdir) / "nonexistent")]) == 1
+
+        tests_dir = Path(tmpdir) / "tests"
+        tests_dir.mkdir()
+        parity_py = tests_dir / "test_sample_parity.py"
+        parity_lines = [
+            '"""Parity test doc."""',
+            "import numpy as np",
+            "import jax",
+        ]
+        parity_py.write_text(NL.join(parity_lines), encoding="utf-8")
+        assert check_deps.check_python_imports(parity_py) == []
+
+        bad_parity_py = tests_dir / "test_bad_parity.py"
+        bad_parity_lines = [
+            '"""Bad parity test doc."""',
+            "import numpy as np",
+            "import requests",
+        ]
+        bad_parity_py.write_text(NL.join(bad_parity_lines), encoding="utf-8")
+        assert len(check_deps.check_python_imports(bad_parity_py)) == 1
 
         bad_req = Path(tmpdir) / "requirements-bad.txt"
         bad_req_lines = [
@@ -148,3 +187,7 @@ def test_check_deps() -> None:
         bad_req.write_text(NL.join(bad_req_lines), encoding="utf-8")
         req_errs = check_deps.check_requirements_file(bad_req)
         assert len(req_errs) == 1
+
+        banned_numpy_req = Path(tmpdir) / "requirements-numpy.txt"
+        banned_numpy_req.write_text("numpy>=1.0", encoding="utf-8")
+        assert len(check_deps.check_requirements_file(banned_numpy_req)) == 1

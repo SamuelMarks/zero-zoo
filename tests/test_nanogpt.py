@@ -7,6 +7,7 @@ import zero_chex
 import zero_jax.numpy as jnp
 import zero_keras
 import zero_mlx as zmx
+import zero_tensorflow as ztf
 import zero_torch
 from zero_flax import nnx
 from zero_jax import random
@@ -33,17 +34,18 @@ from zero_zoo.nanogpt import (
     get_zero_mlx_nanogpt,
     get_zero_pax_nanogpt,
     get_zero_pytorch_nanogpt,
+    get_zero_tensorflow_nanogpt,
 )
 
 
 @pytest.mark.torch
 def test_pytorch_nanogpt() -> None:
-    """Verify Zero PyTorch and reference PyTorch NanoGPT forward passes."""
+    """Verify Zero PyTorch and reference PyTorch NanoGPT forward equivalence."""
     pt_native = get_native_pytorch_nanogpt()
     pt_zero = get_zero_pytorch_nanogpt()
     pt_alias = get_pytorch_nanogpt()
 
-    x = zero_torch.zeros((2, 5), dtype=zero_torch.int32)
+    x = zero_torch.tensor([[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]], dtype=zero_torch.int32)
     out_native = pt_native(x)
     out_zero = pt_zero(x)
     out_alias = pt_alias(x)
@@ -51,16 +53,20 @@ def test_pytorch_nanogpt() -> None:
     assert out_native.shape == (2, 5, 10)
     assert out_zero.shape == (2, 5, 10)
     assert out_alias.shape == (2, 5, 10)
+    assert check_equivalence(out_native, out_zero)
+    assert check_equivalence(out_native, out_alias)
 
 
 @pytest.mark.tf
 def test_keras_nanogpt() -> None:
-    """Verify Zero Keras and reference Keras NanoGPT forward passes."""
+    """Verify Zero Keras and Zero TensorFlow NanoGPT forward passes and equivalence."""
     k_native = get_native_keras_nanogpt()
     k_zero = get_zero_keras_nanogpt()
     k_alias = get_keras_nanogpt()
 
-    x = zero_keras.ops.zeros((2, 5), dtype="int32")
+    x = zero_keras.ops.convert_to_tensor(
+        [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]], dtype="int32"
+    )
     out_native = k_native(x)
     out_zero = k_zero(x)
     out_alias = k_alias(x)
@@ -68,6 +74,15 @@ def test_keras_nanogpt() -> None:
     assert zero_keras.ops.shape(out_native) == (2, 5, 10)
     assert zero_keras.ops.shape(out_zero) == (2, 5, 10)
     assert zero_keras.ops.shape(out_alias) == (2, 5, 10)
+    assert check_equivalence(out_native, out_zero)
+    assert check_equivalence(out_native, out_alias)
+
+    tf_nanogpt = get_zero_tensorflow_nanogpt()
+    x_tf = ztf.constant([[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]], dtype=ztf.int32)
+    assert x_tf is not None
+    out_tf = tf_nanogpt(x_tf)
+    assert out_tf.shape == (2, 5, 10)
+    assert check_equivalence(out_tf, get_zero_tensorflow_nanogpt()(x_tf))
 
 
 @pytest.mark.jax
@@ -80,7 +95,7 @@ def test_jax_nanogpt() -> None:
     params_native = init_native(key)
     params_zero = init_zero(key)
 
-    x = as_jax(jnp.zeros((2, 5), dtype=jnp.int32))
+    x = as_jax(jnp.asarray([[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]], dtype=jnp.int32))
     out_train = fwd_native(params_native, x, is_training=True)
     out_eval = fwd_zero(params_zero, x, is_training=False)
 
@@ -96,7 +111,7 @@ def test_flax_nanogpt() -> None:
     flax_zero = get_zero_flax_linen_nanogpt()
     flax_alias = get_flax_nanogpt()
 
-    x = as_jax(jnp.zeros((2, 5), dtype=jnp.int32))
+    x = as_jax(jnp.asarray([[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]], dtype=jnp.int32))
     key = as_jax(random.PRNGKey(0))
     params = flax_native.init(key, x)
     out_apply = flax_native.apply(params, x, use_running_average=True)
@@ -106,6 +121,8 @@ def test_flax_nanogpt() -> None:
     assert out_apply.shape == (2, 5, 10)
     assert out_direct.shape == (2, 5, 10)
     assert out_alias.shape == (2, 5, 10)
+    assert check_equivalence(out_apply, out_direct)
+    assert check_equivalence(out_apply, out_alias)
 
     nnx_native_cls = get_native_flax_nnx_nanogpt()
     nnx_zero_cls = get_zero_flax_nnx_nanogpt()
@@ -120,16 +137,17 @@ def test_flax_nanogpt() -> None:
 
 @pytest.mark.mlx
 def test_mlx_nanogpt() -> None:
-    """Verify Zero MLX and reference MLX NanoGPT forward passes."""
+    """Verify Zero MLX and reference MLX NanoGPT forward passes and equivalence."""
     mlx_native = get_native_mlx_nanogpt()
     mlx_zero = get_zero_mlx_nanogpt()
 
-    x = zmx.zeros((2, 5), dtype=zmx.int32)
+    x = zmx.array([[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]], dtype=zmx.int32)
     out_native = mlx_native(x)
     out_zero = mlx_zero(x)
 
     assert out_native.shape == (2, 5, 10)
     assert out_zero.shape == (2, 5, 10)
+    assert check_equivalence(out_native, out_zero)
 
 
 @pytest.mark.pax
@@ -139,7 +157,7 @@ def test_pax_nanogpt() -> None:
     pax_zero = get_zero_pax_nanogpt()
     pax_lazy = ZeroPaxNanoGPT()
 
-    x = PaxTensor([0.0] * 10, (2, 5))
+    x = PaxTensor([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], (2, 5))
     out_native = pax_native(x)
     out_zero = pax_zero(x)
     out_lazy = pax_lazy(x)
@@ -148,6 +166,7 @@ def test_pax_nanogpt() -> None:
     assert out_zero.shape == (2, 5, 10)
     assert out_lazy.shape == (2, 5, 10)
     assert check_equivalence(out_native, out_zero)
+    assert check_equivalence(out_native, out_lazy)
 
 
 def test_nanogpt_edge_cases() -> None:

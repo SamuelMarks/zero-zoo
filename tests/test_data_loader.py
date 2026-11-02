@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import pytest
+import zero_jax.numpy as jnp
 
 from zero_zoo.data_loader import SyntheticSequenceDataSource, mock_zero_grain_loader
 
 
 def test_mock_zero_grain_loader_basic() -> None:
     """Test basic deterministic batching behavior of `mock_zero_grain_loader`."""
-    source = SyntheticSequenceDataSource(dataset_size=4, seq_len=6, seed=10)
+    source = SyntheticSequenceDataSource(dataset_size=4, seq_len=10, seed=42)
     assert len(source) == 4
     sample = source[0]
-    assert sample["inputs"].shape == (6,)
+    assert sample["inputs"].shape == (10,)
 
-    batches = mock_zero_grain_loader(dataset_size=10, batch_size=3)
+    batches = mock_zero_grain_loader(dataset_size=10, batch_size=3, seed=42)
     assert len(batches) == 4
     assert batches[0]["inputs"].shape == (3, 10)
     assert batches[0]["targets"].shape == (3,)
     assert batches[3]["inputs"].shape == (1, 10)
     assert batches[3]["targets"].shape == (1,)
+    assert bool(jnp.allclose(batches[0]["inputs"][0], source[0]["inputs"]))
+    assert bool(jnp.allclose(batches[0]["inputs"][1], source[1]["inputs"]))
 
 
 def test_mock_zero_grain_loader_edge_cases() -> None:

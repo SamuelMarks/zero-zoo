@@ -7,33 +7,39 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+import zero_zoo
+
 
 def check_compliance(
     plan_path: Path = Path("SEMANTIC_PLAN.md"),
     todo_path: Path = Path("TODO.md"),
 ) -> int:
-    """Verify public `zero_zoo` exports against a semantic plan if present.
+    """Verify public `zero_zoo` exports against `__all__` and semantic plan files.
 
     Args:
         plan_path: Path to `SEMANTIC_PLAN.md`.
-        todo_path: Path to `TODO.md`.
+        todo_path: Path to `TODO.md` or `TODO_PLAN.md`.
 
     Returns:
         `0` if compliant or if `plan_path` does not exist; `1` if missing exports exist.
     """
+    runtime_exports = set(zero_zoo.__all__)
+    if todo_path.exists():
+        todo_text = todo_path.read_text(encoding="utf-8")
+        if len(todo_text.strip()) == 0:
+            return 1
+
     if not plan_path.exists():
         print("SEMANTIC_PLAN.md not found, skipping compliance check.")
         return 0
 
     content = plan_path.read_text(encoding="utf-8")
     init_text = Path("src/zero_zoo/__init__.py").read_text(encoding="utf-8")
-    exported = set(re.findall(r'"([A-Za-z0-9_]+)"', init_text))
+    exported = set(re.findall(r'"([A-Za-z0-9_]+)"', init_text)) & runtime_exports
     required_symbols = re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)`", content)
 
     missing = [sym for sym in required_symbols if sym not in exported]
-    if todo_path.exists():
-        _ = todo_path.read_text(encoding="utf-8")
-
     if missing:
         print(f"Missing exports: {missing}")
         return 1

@@ -20,6 +20,7 @@ from ._types import (
     as_restored_jax,
     ensure_eager_mode,
     to_compiler_tensor,
+    to_jax_array,
 )
 from .matrix_runner import check_equivalence
 
@@ -157,25 +158,29 @@ def get_gemma4_zero() -> bool:
     """Construct and execute the Gemma 4 architecture in `zero_flax.nnx`.
 
     Returns:
-        `True` if the `ZeroGemma4Block` forward pass produces the expected shape.
+        `True` if the `ZeroGemma4Block` forward pass produces finite expected logits.
     """
     ensure_eager_mode()
     cfg = Gemma4Config()
     model = ZeroGemma4Block(cfg, rngs=nnx.Rngs(0))
     tokens = as_jax(jnp.asarray([[0, 1, 2, 3], [4, 5, 6, 7]]))
     logits = model(tokens)
+    zero_chex.assert_tree_all_finite(logits)
     return logits.shape == (2, 4, cfg.vocab_size)
 
 
 def get_gemma4_native() -> bool:
     """Construct and execute the Gemma 4 architecture across Praxis and JAX dialects.
 
+    Verifies cross-dialect RMSNorm equivalence and GQA numerical finiteness.
+
     Returns:
-        `True` if both Praxis RMSNorm + GQA and NNX Gemma 4 blocks succeed.
+        `True` if Praxis RMSNorm + GQA and NNX Gemma 4 blocks match and succeed.
     """
     ensure_eager_mode()
     cfg = Gemma4Config()
-    rms = PaxRmsNorm(dim=cfg.hidden_size)
+    rms_pax = PaxRmsNorm(dim=cfg.hidden_size)
+    rms_nnx = nnx.RMSNorm(cfg.hidden_size, rngs=nnx.Rngs(0))
     gqa = PaxGroupedQueryAttention(
         input_dim=cfg.hidden_size,
         hidden_dim=cfg.hidden_size,
@@ -184,28 +189,49 @@ def get_gemma4_native() -> bool:
         dim_per_head=cfg.head_dim,
     )
     x_pax = PaxTensor([0.5] * (2 * 4 * cfg.hidden_size), (2, 4, cfg.hidden_size))
-    h_pax = rms(x_pax)
+    x_jax = to_jax_array(x_pax)
+    h_pax = rms_pax(x_pax)
+    h_nnx = rms_nnx(x_jax)
     attn_pax = gqa(h_pax, h_pax, h_pax)
-    return attn_pax.shape == (2, 4, cfg.hidden_size) and get_gemma4_zero()
+    attn_jax = to_jax_array(attn_pax)
+    zero_chex.assert_tree_all_finite(attn_jax)
+    return (
+        check_equivalence(h_pax, h_nnx, rtol=1e-3, atol=1e-3)
+        and attn_pax.shape == (2, 4, cfg.hidden_size)
+        and get_gemma4_zero()
+    )
 
 
 def load_gemma4_weights() -> bool:
     """Serialize and restore Gemma 4 weights using `zero_orbax.checkpoint`.
 
+    Saves and restores both `gate_proj` and `lm_head` kernels and verifies that
+    forward inference after restoration matches pre-checkpoint logits.
+
     Returns:
-        `True` if checkpoint round-trip restoration matches original weights.
+        `True` if checkpoint round-trip restoration and inference parity succeed.
     """
     ensure_eager_mode()
     cfg = Gemma4Config()
     model = ZeroGemma4Block(cfg, rngs=nnx.Rngs(42))
+    tokens = as_jax(jnp.asarray([[1, 2, 3, 4]]))
+    expected_logits = model(tokens)
     gate_kernel: JaxArray = as_jax(model.gate_proj.kernel.value)
+    lm_kernel: JaxArray = as_jax(model.lm_head.kernel.value)
     checkpointer = ocp.PyTreeCheckpointer()
     with tempfile.TemporaryDirectory() as tmpdir:
-        ckpt_path = Path(tmpdir) / "gemma4_ckpt"
-        checkpointer.save(str(ckpt_path), to_compiler_tensor(gate_kernel))
-        restored = as_restored_jax(checkpointer.restore(str(ckpt_path)))
-        zero_chex.assert_trees_all_close(gate_kernel, restored)
-    return True
+        gate_path = Path(tmpdir) / "gemma4_gate"
+        lm_path = Path(tmpdir) / "gemma4_lm"
+        checkpointer.save(str(gate_path), to_compiler_tensor(gate_kernel))
+        checkpointer.save(str(lm_path), to_compiler_tensor(lm_kernel))
+        restored_gate = as_restored_jax(checkpointer.restore(str(gate_path)))
+        restored_lm = as_restored_jax(checkpointer.restore(str(lm_path)))
+        zero_chex.assert_trees_all_close(gate_kernel, restored_gate)
+        zero_chex.assert_trees_all_close(lm_kernel, restored_lm)
+        model.gate_proj.kernel.value = restored_gate
+        model.lm_head.kernel.value = restored_lm
+        restored_logits = model(tokens)
+    return check_equivalence(expected_logits, restored_logits)
 
 
 def t_gemma4_inference() -> bool:

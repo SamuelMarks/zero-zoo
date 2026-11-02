@@ -40,13 +40,15 @@ The models are tested against their respective `zero-*` counterparts:
 All of the `zero-*` frontends trace operations down to a single, unified compiler backend:
 **[`ml-switcheroo-compiler`](https://github.com/SamuelMarks/ml-switcheroo-compiler)**
 
-The `ml-switcheroo-compiler` does the heavy lifting (automatic differentiation, shape inference, optimizations). Once the intermediate representation (IR) is built, the compiler features multiple internal execution backends, allowing you to choose exactly how the math is evaluated:
-- `numpy`
-- `jax`
-- `mlx`
-- `cupy`
-- `dusk`
-- `torch`
+The `ml-switcheroo-compiler` does the heavy lifting (automatic differentiation, shape inference, optimizations). Once the intermediate representation (IR) is built, `zero-zoo` evaluates models across the `zero-*` and pure-Python backends without requiring third-party numerical dependencies (`numpy` is permitted solely in `tests/test_parity.py` for reference parity checks):
+- `zero_jax`
+- `zero_flax`
+- `zero_torch`
+- `zero_keras`
+- `zero_tensorflow`
+- `zero_mlx`
+- `zero_pax`
+- `pure_python`
 
 ## ✨ Key Verification Features
 

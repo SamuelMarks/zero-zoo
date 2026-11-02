@@ -81,6 +81,7 @@ from .nanogpt import (
     ZeroMlxNanoGPT,
     ZeroPaxNanoGPT,
     ZeroPyTorchNanoGPT,
+    ZeroTensorFlowNanoGPT,
     get_flax_nanogpt,
     get_keras_nanogpt,
     get_native_flax_linen_nanogpt,
@@ -98,6 +99,7 @@ from .nanogpt import (
     get_zero_mlx_nanogpt,
     get_zero_pax_nanogpt,
     get_zero_pytorch_nanogpt,
+    get_zero_tensorflow_nanogpt,
 )
 from .qwen import (
     Qwen3Config,
@@ -133,6 +135,7 @@ __all__ = [
     "ZeroQwen3Block",
     "ZeroTensorFlowCNN",
     "ZeroTensorFlowMLP",
+    "ZeroTensorFlowNanoGPT",
     "check_equivalence",
     "generate_random_tensor",
     "get_flax_cnn",
@@ -192,6 +195,7 @@ __all__ = [
     "get_zero_pytorch_nanogpt",
     "get_zero_tensorflow_cnn",
     "get_zero_tensorflow_mlp",
+    "get_zero_tensorflow_nanogpt",
     "load_gemma4_weights",
     "load_qwen3_weights",
     "mock_zero_grain_loader",

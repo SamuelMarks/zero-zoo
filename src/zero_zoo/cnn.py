@@ -5,15 +5,25 @@ from __future__ import annotations
 import zero_jax
 import zero_jax.numpy as jnp
 import zero_keras
+import zero_mlx as zmx
 import zero_mlx.nn as mlx_nn
 import zero_tensorflow as ztf
+import zero_torch
 from zero_flax import nnx
 from zero_jax import random
 from zero_keras import layers as keras_layers
-from zero_pax.praxis.layers import BatchNorm as PaxBatchNorm
-from zero_pax.praxis.layers import Conv2D as PaxConv2D
-from zero_pax.praxis.layers import Linear as PaxLinear
-from zero_pax.praxis.layers import ReLU as PaxReLU
+from zero_pax.praxis.layers import (
+    BatchNorm as PaxBatchNorm,
+)
+from zero_pax.praxis.layers import (
+    Conv2D as PaxConv2D,
+)
+from zero_pax.praxis.layers import (
+    Linear as PaxLinear,
+)
+from zero_pax.praxis.layers import (
+    ReLU as PaxReLU,
+)
 from zero_torch import nn as torch_nn
 
 from ._types import (
@@ -31,6 +41,49 @@ from ._types import (
 from .data_gen import generate_random_tensor
 
 
+def _build_im2col_4x4_3x3_same() -> JaxArray:
+    """Build the `(16, 144)` im2col matrix for `4x4` `SAME`-padded `3x3` patches.
+
+    Returns:
+        `JaxArray` of shape `(16, 144)` mapping `4x4` images to `16x9` patches.
+    """
+    rows: list[list[float]] = []
+    for in_r in range(4):
+        for in_c in range(4):
+            row: list[float] = []
+            for out_r in range(4):
+                for out_c in range(4):
+                    for kh in range(3):
+                        for kw in range(3):
+                            sr = out_r + kh - 1
+                            sc = out_c + kw - 1
+                            row.append(1.0 if (sr == in_r and sc == in_c) else 0.0)
+            rows.append(row)
+    return as_jax(jnp.asarray(rows))
+
+
+def _conv2d_same_3x3_4x4(
+    x: JaxArray,
+    kernel: JaxArray,
+    bias: JaxArray,
+) -> JaxArray:
+    """Apply `3x3` `SAME`-padded 2-D spatial convolution to `(batch, 4, 4, 1)` inputs.
+
+    Args:
+        x: Input `JaxArray` of shape `(batch, 4, 4, 1)`.
+        kernel: Convolution filter `JaxArray` of shape `(3, 3, 1, 2)`.
+        bias: Bias `JaxArray` of shape `(2,)`.
+
+    Returns:
+        Convolved `JaxArray` of shape `(batch * 16, 2)`.
+    """
+    batch = x.shape[0]
+    im2col_mat = _build_im2col_4x4_3x3_same()
+    patches: JaxArray = x.reshape((batch, 16)).dot(im2col_mat).reshape((batch * 16, 9))
+    w_flat: JaxArray = kernel.reshape((9, 2))
+    return patches.dot(w_flat) + bias
+
+
 # -----------------------------------------------------------------------------
 # PyTorch
 # -----------------------------------------------------------------------------
@@ -46,14 +99,20 @@ class ZeroPyTorchCNN(torch_nn.Module):
     """
 
     def __init__(self) -> None:
-        """Initialize the Zero PyTorch CNN layers."""
+        """Initialize the Zero PyTorch CNN layers with deterministic weights."""
         ensure_eager_mode()
         super().__init__()
         self.conv1 = torch_nn.Conv2d(1, 2, kernel_size=3, padding=1)
         self.bn = torch_nn.BatchNorm2d(2)
         self.relu = torch_nn.ReLU()
-        self.flatten = torch_nn.Flatten()
+        self.flatten = torch_nn.Flatten(start_dim=1)
         self.fc = torch_nn.Linear(32, 2)
+        assert self.conv1.weight is not None and self.conv1.bias is not None
+        assert self.fc.weight is not None and self.fc.bias is not None
+        self.conv1.weight.copy_(zero_torch.full((2, 1, 3, 3), 0.1))
+        self.conv1.bias.copy_(zero_torch.zeros((2,)))
+        self.fc.weight.copy_(zero_torch.full((2, 32), 0.25))
+        self.fc.bias.copy_(zero_torch.zeros((2,)))
 
     def forward(self, x: TorchTensor) -> TorchTensor:
         """Run the forward pass of the Zero PyTorch CNN.
@@ -69,8 +128,7 @@ class ZeroPyTorchCNN(torch_nn.Module):
         h = self.conv1(x)
         h = self.bn(h)
         h = self.relu(h)
-        _ = self.flatten(h)
-        h_flat = h.reshape(batch_size, -1)
+        h_flat = self.flatten(h).reshape(batch_size, -1)
         out: TorchTensor = self.fc(h_flat)
         return out
 
@@ -106,12 +164,31 @@ def get_zero_keras_cnn() -> zero_keras.Model:
     """
     ensure_eager_mode()
     inputs = zero_keras.Input(shape=(4, 4, 1))
-    x = keras_layers.Conv2D(2, 3, padding="same")(inputs)
-    x = keras_layers.BatchNormalization()(x)
-    x = keras_layers.ReLU()(x)
-    x = keras_layers.Flatten()(x)
-    outputs = keras_layers.Dense(2)(x)
-    return zero_keras.Model(inputs=inputs, outputs=outputs)
+    conv = keras_layers.Conv2D(
+        2,
+        3,
+        padding="same",
+        kernel_initializer="ones",
+        bias_initializer="zeros",
+    )
+    bn = keras_layers.BatchNormalization()
+    relu = keras_layers.ReLU()
+    flatten = keras_layers.Flatten()
+    dense = keras_layers.Dense(
+        2,
+        kernel_initializer="ones",
+        bias_initializer="zeros",
+    )
+    x = conv(inputs)
+    x = bn(x)
+    x = relu(x)
+    x = flatten(x)
+    outputs = dense(x)
+    model = zero_keras.Model(inputs=inputs, outputs=outputs)
+    _ = model(zero_keras.ops.ones((1, 4, 4, 1)))
+    dense.kernel = zero_keras.ops.full((32, 2), 0.25)
+    dense.bias = zero_keras.ops.zeros((2,))
+    return model
 
 
 def get_native_keras_cnn() -> zero_keras.Model:
@@ -207,7 +284,7 @@ def get_zero_jax_cnn() -> JaxModelPair:
         x: JaxArray,
         is_training: bool = True,
     ) -> JaxArray:
-        """Compute the forward pass of the functional Zero JAX CNN.
+        """Compute the 2-D spatial convolution forward pass of the pure JAX CNN.
 
         Args:
             params: Parameter dictionary produced by `init_params`.
@@ -219,19 +296,14 @@ def get_zero_jax_cnn() -> JaxModelPair:
         """
         ensure_eager_mode()
         batch = x.shape[0]
-        w1_flat: JaxArray = params["w1"].reshape((9, 2))
-        kernel_proj: JaxArray = w1_flat.mean(axis=0) + params["b1"]
-        x_expanded: JaxArray = x.reshape((batch, 16, 1)) * kernel_proj.reshape(
-            (1, 1, 2)
+        conv_2d: JaxArray = _conv2d_same_3x3_4x4(x, params["w1"], params["b1"])
+        mean: JaxArray = (
+            conv_2d.mean(axis=0) if is_training else as_jax(jnp.zeros((2,)))
         )
-        h: JaxArray = x_expanded.reshape((batch, 32))
-        mean: JaxArray = h.mean(axis=0) if is_training else as_jax(jnp.zeros((32,)))
-        var: JaxArray = h.var(axis=0) if is_training else as_jax(jnp.ones((32,)))
-        h_norm: JaxArray = (h - mean) / as_jax(jnp.sqrt(var + 1e-5))
-        scale_mean: JaxArray = params["bn_gamma"].mean()
-        shift_mean: JaxArray = params["bn_beta"].mean()
-        h_scaled: JaxArray = h_norm * scale_mean + shift_mean
-        h_act: JaxArray = as_jax(zero_jax.nn.relu(h_scaled))
+        var: JaxArray = conv_2d.var(axis=0) if is_training else as_jax(jnp.ones((2,)))
+        h_norm: JaxArray = (conv_2d - mean) / as_jax(jnp.sqrt(var + 1e-5))
+        h_scaled: JaxArray = h_norm * params["bn_gamma"] + params["bn_beta"]
+        h_act: JaxArray = as_jax(zero_jax.nn.relu(h_scaled)).reshape((batch, 32))
         out: JaxArray = h_act.dot(params["w2"]) + params["b2"]
         return out
 
@@ -305,30 +377,48 @@ class ZeroFlaxNNXCNN(nnx.Module):
 
 
 class ZeroFlaxLinenCNNAdapter:
-    """Linen-compatible stateless adapter over `ZeroFlaxNNXCNN`.
+    """Stateless Linen-compatible `.init` / `.apply` adapter over `ZeroFlaxNNXCNN`.
 
     Attributes:
-        model: Underlying `ZeroFlaxNNXCNN` instance.
+        default_seed: Default integer seed used when called directly via `__call__`.
     """
 
-    def __init__(self) -> None:
-        """Initialize the Linen-compatible CNN adapter."""
+    def __init__(self, default_seed: int = 0) -> None:
+        """Initialize the Linen-compatible CNN adapter.
+
+        Args:
+            default_seed: Default seed used for direct `__call__` invocation.
+        """
         ensure_eager_mode()
-        self.model = ZeroFlaxNNXCNN(rngs=nnx.Rngs(0))
+        self.default_seed: int = default_seed
 
     def init(self, key: JaxArray, x: JaxArray) -> ParamDict:
-        """Initialize parameters for Linen-style callers.
+        """Initialize and extract CNN parameters from `key` and sample input `x`.
 
         Args:
             key: PRNG key array.
             x: Sample input array of shape `(batch_size, 4, 4, 1)`.
 
         Returns:
-            Initialized parameter dictionary.
+            Dictionary of initialized CNN parameter arrays (`w1`, `b1`, `bn_scale`,
+            `bn_bias`, `bn_mean`, `bn_var`, `w2`, `b2`).
         """
         ensure_eager_mode()
-        _ = self.model(x, use_running_average=False)
-        return {"key": key}
+        _ = x
+        seed_val = int(scalar_float(key[0])) if key.ndim > 0 else int(scalar_float(key))
+        model = ZeroFlaxNNXCNN(rngs=nnx.Rngs(seed_val))
+        assert model.conv1.bias is not None and model.fc.bias is not None
+        assert model.bn.scale is not None and model.bn.bias is not None
+        return {
+            "w1": as_jax(model.conv1.kernel.value),
+            "b1": as_jax(model.conv1.bias.value),
+            "bn_scale": as_jax(model.bn.scale.value),
+            "bn_bias": as_jax(model.bn.bias.value),
+            "bn_mean": as_jax(model.bn.mean.value),
+            "bn_var": as_jax(model.bn.var.value),
+            "w2": as_jax(model.fc.kernel.value),
+            "b2": as_jax(model.fc.bias.value),
+        }
 
     def apply(
         self,
@@ -336,7 +426,7 @@ class ZeroFlaxLinenCNNAdapter:
         x: JaxArray,
         use_running_average: bool = False,
     ) -> JaxArray:
-        """Apply the CNN module for Linen-style callers.
+        """Statelessly apply the CNN forward pass using explicit `params`.
 
         Args:
             params: Parameter dictionary returned by `init`.
@@ -346,15 +436,26 @@ class ZeroFlaxLinenCNNAdapter:
         Returns:
             Output array of shape `(batch_size, 2)`.
         """
-        _ = params
-        return self.model(x, use_running_average=use_running_average)
+        ensure_eager_mode()
+        batch = x.shape[0]
+        conv_2d = _conv2d_same_3x3_4x4(x, params["w1"], params["b1"])
+        if use_running_average:
+            mean = params["bn_mean"]
+            var = params["bn_var"]
+        else:
+            mean = conv_2d.mean(axis=0)
+            var = conv_2d.var(axis=0)
+        h_norm = (conv_2d - mean) / as_jax(jnp.sqrt(var + 1e-5))
+        h_scaled = h_norm * params["bn_scale"] + params["bn_bias"]
+        h_act = as_jax(nnx.relu(h_scaled)).reshape((batch, 32))
+        return h_act.dot(params["w2"]) + params["b2"]
 
     def __call__(
         self,
         x: JaxArray,
         use_running_average: bool = False,
     ) -> JaxArray:
-        """Directly invoke the underlying NNX CNN.
+        """Invoke the CNN forward pass with default seed parameters.
 
         Args:
             x: Input array of shape `(batch_size, 4, 4, 1)`.
@@ -363,7 +464,9 @@ class ZeroFlaxLinenCNNAdapter:
         Returns:
             Output array of shape `(batch_size, 2)`.
         """
-        return self.model(x, use_running_average=use_running_average)
+        key = as_jax(random.PRNGKey(self.default_seed))
+        params = self.init(key, x)
+        return self.apply(params, x, use_running_average=use_running_average)
 
 
 def get_zero_flax_linen_cnn() -> ZeroFlaxLinenCNNAdapter:
@@ -417,12 +520,16 @@ class ZeroMlxCNN(mlx_nn.Module):
     """
 
     def __init__(self) -> None:
-        """Initialize the Zero MLX CNN."""
+        """Initialize the Zero MLX CNN with deterministic weights."""
         ensure_eager_mode()
         super().__init__()
         self.conv1 = mlx_nn.Conv2d(1, 2, 3, padding=1)
         self.bn = mlx_nn.BatchNorm(2)
         self.fc = mlx_nn.Linear(32, 2)
+        self.conv1.weight = zmx.full((2, 3, 3, 1), 0.1)
+        self.conv1.bias = zmx.zeros((2,))
+        self.fc.weight = zmx.full((2, 32), 0.25)
+        self.fc.bias = zmx.zeros((2,))
 
     def __call__(self, x: MlxArray) -> MlxArray:
         """Execute the forward pass of the Zero MLX CNN.
@@ -484,7 +591,7 @@ class ZeroPaxCNN:
         flattened_dims: int = 32,
         output_dims: int = 2,
     ) -> None:
-        """Initialize the Zero Pax CNN configuration.
+        """Initialize the Zero Pax CNN configuration prior to `setup()`.
 
         Args:
             filter_shape: 4-tuple `(height, width, in_channels, out_channels)`.
@@ -494,17 +601,10 @@ class ZeroPaxCNN:
         self.filter_shape: tuple[int, int, int, int] = filter_shape
         self.flattened_dims: int = flattened_dims
         self.output_dims: int = output_dims
-        self.conv1: PaxConv2D = PaxConv2D(
-            filter_shape=self.filter_shape,
-            filter_stride=(1, 1),
-            padding="SAME",
-        )
-        self.bn: PaxBatchNorm = PaxBatchNorm(dim=self.filter_shape[3])
-        self.relu: PaxReLU = PaxReLU()
-        self.fc: PaxLinear = PaxLinear(
-            input_dims=self.flattened_dims,
-            output_dims=self.output_dims,
-        )
+        self.conv1: PaxConv2D | None = None
+        self.bn: PaxBatchNorm | None = None
+        self.relu: PaxReLU | None = None
+        self.fc: PaxLinear | None = None
         self.is_setup: bool = False
 
     def setup(self) -> None:
@@ -531,8 +631,18 @@ class ZeroPaxCNN:
         Returns:
             Output `PaxTensor` of shape `(batch_size, 2)`.
         """
-        if not self.is_setup:
+        if (
+            not self.is_setup
+            or self.conv1 is None
+            or self.bn is None
+            or self.relu is None
+            or self.fc is None
+        ):
             self.setup()
+        assert self.conv1 is not None
+        assert self.bn is not None
+        assert self.relu is not None
+        assert self.fc is not None
         h = self.conv1(inputs)
         h = self.bn(h)
         h = self.relu(h)

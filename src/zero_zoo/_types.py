@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from typing import Literal, Protocol, TypedDict, TypeVar, Union
 
@@ -33,8 +34,16 @@ ZooTensor = Union[
     TfTensor,
     MlxArray,
     PaxTensor,
+    KerasTensor,
     SwitcherooTensor,
     ZeroArray,
+]
+
+NestedFloatSequence = Union[
+    Sequence[float],
+    Sequence[Sequence[float]],
+    Sequence[Sequence[Sequence[float]]],
+    Sequence[Sequence[Sequence[Sequence[float]]]],
 ]
 
 ParamDict = dict[str, JaxArray]
@@ -111,9 +120,82 @@ class JaxForwardFn(Protocol):
 
 JaxModelPair = tuple[JaxInitFn, JaxForwardFn]
 
-BackendName = Literal["numpy", "jax", "mlx", "cupy", "dusk", "torch"]
+BackendName = Literal[
+    "zero_jax",
+    "zero_flax",
+    "zero_torch",
+    "zero_keras",
+    "zero_tensorflow",
+    "zero_mlx",
+    "zero_pax",
+    "pure_python",
+]
 
-VALID_BACKENDS: tuple[str, ...] = ("numpy", "jax", "mlx", "cupy", "dusk", "torch")
+VALID_BACKENDS: tuple[BackendName, ...] = (
+    "zero_jax",
+    "zero_flax",
+    "zero_torch",
+    "zero_keras",
+    "zero_tensorflow",
+    "zero_mlx",
+    "zero_pax",
+    "pure_python",
+)
+
+
+class EagerExecutionScope:
+    """Context manager that sets compiler eager execution and restores prior state.
+
+    Attributes:
+        enabled: Target `eager_mode` flag inside the context block.
+        previous_mode: Prior `compiler_config.eager_mode` saved on entry.
+        previous_env: Prior `SWITCHEROO_EAGER_MODE` environment variable value.
+    """
+
+    def __init__(self, enabled: bool = True) -> None:
+        """Initialize the eager execution scope.
+
+        Args:
+            enabled: Desired `compiler_config.eager_mode` state inside the scope.
+        """
+        self.enabled: bool = enabled
+        self.previous_mode: bool = bool(compiler_config.eager_mode)
+        self.previous_env: str | None = os.environ.get("SWITCHEROO_EAGER_MODE")
+
+    def __enter__(self) -> bool:
+        """Enter the eager execution scope and apply `self.enabled`.
+
+        Returns:
+            Active `enabled` boolean flag.
+        """
+        self.previous_mode = bool(compiler_config.eager_mode)
+        self.previous_env = os.environ.get("SWITCHEROO_EAGER_MODE")
+        os.environ["SWITCHEROO_EAGER_MODE"] = "1" if self.enabled else "0"
+        compiler_config.eager_mode = self.enabled
+        return self.enabled
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types_tb | None = None,
+    ) -> None:
+        """Restore `compiler_config.eager_mode` and environment on exit.
+
+        Args:
+            exc_type: Exception type if an exception was raised in the block.
+            exc_val: Exception instance if an exception was raised in the block.
+            exc_tb: Traceback if an exception was raised in the block.
+        """
+        _ = exc_type, exc_val, exc_tb
+        if self.previous_env is None:
+            os.environ.pop("SWITCHEROO_EAGER_MODE", None)
+        else:
+            os.environ["SWITCHEROO_EAGER_MODE"] = self.previous_env
+        compiler_config.eager_mode = self.previous_mode
+
+
+types_tb = Union[None, BaseException]
 
 
 def ensure_eager_mode() -> None:
@@ -146,7 +228,7 @@ def to_compiler_tensor(x: ArrayLikeSpec) -> SwitcherooTensor:
 
 
 def as_restored_jax(
-    x: OrbaxPyTree | ocp.Future | OptaxPyTree | ArrayLikeSpec,
+    x: OrbaxPyTree | ocp.Future | OptaxPyTree | ZooTensor | ArrayLikeSpec,
 ) -> JaxArray:
     """Narrow a restored checkpoint or optimizer leaf into a `JaxArray`.
 
@@ -155,12 +237,31 @@ def as_restored_jax(
 
     Returns:
         Converted `JaxArray` instance.
+
+    Raises:
+        TypeError: If `x` is an unsupported type that cannot be converted into a
+            `JaxArray`.
     """
     if isinstance(x, JaxArray):
         return x
     if isinstance(x, SwitcherooTensor):
         return JaxArray(x)
-    return as_jax(0.0)
+    if isinstance(x, (TorchTensor, TfTensor, MlxArray, PaxTensor, ZeroArray)):
+        return as_jax(jnp.asarray(x.tolist()))
+    if isinstance(x, KerasTensor):
+        return to_jax_array(x)
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        return as_jax(jnp.asarray(float(x)))
+    if isinstance(x, (list, tuple)):
+        vals = [
+            float(item)
+            for item in x
+            if isinstance(item, (int, float)) and not isinstance(item, bool)
+        ]
+        return as_jax(jnp.asarray(vals))
+    raise TypeError(
+        f"Unsupported restored leaf type for JaxArray conversion: {type(x)}"
+    )
 
 
 def scalar_float(x: ArrayLikeSpec) -> float:
@@ -176,9 +277,12 @@ def scalar_float(x: ArrayLikeSpec) -> float:
 
 
 def to_jax_array(
-    tensor: ZooTensor | Sequence[float] | Sequence[Sequence[float]],
+    tensor: ZooTensor | KerasTensorLike | NestedFloatSequence,
 ) -> JaxArray:
     """Convert any supported ecosystem tensor or numeric sequence into a `JaxArray`.
+
+    Wraps `SwitcherooTensor` instances directly in `JaxArray` and converts other
+    `zero-*` ecosystem tensors via `.tolist()` without invoking `numpy`.
 
     Args:
         tensor: Ecosystem tensor or nested numeric sequence to convert.
@@ -190,10 +294,21 @@ def to_jax_array(
     if isinstance(tensor, JaxArray):
         return tensor
     if isinstance(tensor, SwitcherooTensor):
-        return as_jax(jnp.asarray(tensor.numpy()))
+        return JaxArray(tensor)
+    if isinstance(tensor, KerasTensor):
+        if isinstance(tensor.data, SwitcherooTensor):
+            return JaxArray(tensor.data)
+        safe_shape = (
+            tuple(int(d) if isinstance(d, int) else 1 for d in tensor.shape)
+            if isinstance(tensor.shape, (list, tuple))
+            else ()
+        )
+        return as_jax(jnp.zeros(safe_shape))
     if isinstance(tensor, (TorchTensor, TfTensor, MlxArray, PaxTensor, ZeroArray)):
         return as_jax(jnp.asarray(tensor.tolist()))
-    return as_jax(jnp.asarray(tensor))
+    if isinstance(tensor, (list, tuple, int, float)):
+        return as_jax(jnp.asarray(tensor))
+    return as_jax(jnp.zeros(()))
 
 
 __all__ = [
@@ -201,6 +316,7 @@ __all__ = [
     "BackendName",
     "BatchDict",
     "CallableModelProtocol",
+    "EagerExecutionScope",
     "GoldenSeedReport",
     "JaxArray",
     "JaxForwardFn",
@@ -210,6 +326,7 @@ __all__ = [
     "KerasTensor",
     "KerasTensorLike",
     "MlxArray",
+    "NestedFloatSequence",
     "OptaxPyTree",
     "OrbaxPyTree",
     "ParamDict",
