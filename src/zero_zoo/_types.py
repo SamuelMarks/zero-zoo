@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Sequence
-from typing import Literal, Protocol, TypedDict, TypeVar, Union
+import types
+from collections.abc import Callable, Mapping, Sequence
+from typing import Protocol, TypedDict, TypeVar, Union
 
 import zero_jax.numpy as jnp
 import zero_orbax.checkpoint as ocp
 from ml_switcheroo_compiler.core.config import config as compiler_config
 from ml_switcheroo_compiler.core.tensor import Tensor as SwitcherooTensor
+from ml_switcheroo_ir.typeclasses import Err, Ok, Result
 from zero_chex.types import ZeroArray
+from zero_flax.core import FrozenDict, FrozenEntry
+from zero_flax.types import ones_init as flax_ones_init
 from zero_jax._types import ArrayLikeSpec
 from zero_jax._types import PyTree as JaxPyTree
 from zero_jax.numpy._ndarray import (
@@ -20,6 +24,8 @@ from zero_jax.numpy._ndarray import (
     ndarray as JaxArray,
 )
 from zero_keras.tensors import KerasTensor
+from zero_keras.tensors import Variable as KerasVariable
+from zero_keras.types import ConfigValue as KerasConfigValue
 from zero_keras.types import TensorLike as KerasTensorLike
 from zero_mlx.array import array as MlxArray
 from zero_optax import PyTree as OptaxPyTree
@@ -27,6 +33,15 @@ from zero_orbax.types import PyTree as OrbaxPyTree
 from zero_pax.types import Tensor as PaxTensor
 from zero_tensorflow.core_tensor import Tensor as TfTensor
 from zero_torch.tensor import Tensor as TorchTensor
+
+from ._algebra import (
+    VALID_BACKENDS,
+    BackendName,
+    RestoredLeafConversionFault,
+    ZeroZooDomainError,
+    convert_zoo_tensor_to_jax_result,
+    raise_on_zoo_err,
+)
 
 ZooTensor = Union[
     JaxArray,
@@ -120,28 +135,6 @@ class JaxForwardFn(Protocol):
 
 JaxModelPair = tuple[JaxInitFn, JaxForwardFn]
 
-BackendName = Literal[
-    "zero_jax",
-    "zero_flax",
-    "zero_torch",
-    "zero_keras",
-    "zero_tensorflow",
-    "zero_mlx",
-    "zero_pax",
-    "pure_python",
-]
-
-VALID_BACKENDS: tuple[BackendName, ...] = (
-    "zero_jax",
-    "zero_flax",
-    "zero_torch",
-    "zero_keras",
-    "zero_tensorflow",
-    "zero_mlx",
-    "zero_pax",
-    "pure_python",
-)
-
 
 class EagerExecutionScope:
     """Context manager that sets compiler eager execution and restores prior state.
@@ -178,7 +171,7 @@ class EagerExecutionScope:
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
-        exc_tb: types_tb | None = None,
+        exc_tb: types.TracebackType | None = None,
     ) -> None:
         """Restore `compiler_config.eager_mode` and environment on exit.
 
@@ -193,9 +186,6 @@ class EagerExecutionScope:
         else:
             os.environ["SWITCHEROO_EAGER_MODE"] = self.previous_env
         compiler_config.eager_mode = self.previous_mode
-
-
-types_tb = Union[None, BaseException]
 
 
 def ensure_eager_mode() -> None:
@@ -227,8 +217,48 @@ def to_compiler_tensor(x: ArrayLikeSpec) -> SwitcherooTensor:
     return _to_tensor(x)
 
 
+def narrow_restored_leaf_result(
+    x: OrbaxPyTree | ocp.Future | OptaxPyTree | JaxPyTree | ZooTensor | ArrayLikeSpec,
+) -> Result[ZeroZooDomainError, JaxArray]:
+    """Purify a restored checkpoint or optimizer leaf into `Result[..., JaxArray]`.
+
+    Args:
+        x: Restored checkpoint object, optimizer update leaf, or array-like value.
+
+    Returns:
+        `Ok(JaxArray)` when `x` is a supported ecosystem tensor or numeric value,
+        or `Err(RestoredLeafConversionFault)` otherwise.
+    """
+    if isinstance(
+        x,
+        (
+            JaxArray,
+            SwitcherooTensor,
+            TorchTensor,
+            TfTensor,
+            MlxArray,
+            PaxTensor,
+            KerasTensor,
+            ZeroArray,
+        ),
+    ):
+        return convert_zoo_tensor_to_jax_result(x)
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        with EagerExecutionScope(True):
+            return Ok(as_jax(jnp.asarray(float(x))))
+    if isinstance(x, (list, tuple)):
+        vals = [
+            float(item)
+            for item in x
+            if isinstance(item, (int, float)) and not isinstance(item, bool)
+        ]
+        with EagerExecutionScope(True):
+            return Ok(as_jax(jnp.asarray(vals)))
+    return Err(RestoredLeafConversionFault(detail=str(type(x))))
+
+
 def as_restored_jax(
-    x: OrbaxPyTree | ocp.Future | OptaxPyTree | ZooTensor | ArrayLikeSpec,
+    x: OrbaxPyTree | ocp.Future | OptaxPyTree | JaxPyTree | ZooTensor | ArrayLikeSpec,
 ) -> JaxArray:
     """Narrow a restored checkpoint or optimizer leaf into a `JaxArray`.
 
@@ -237,31 +267,8 @@ def as_restored_jax(
 
     Returns:
         Converted `JaxArray` instance.
-
-    Raises:
-        TypeError: If `x` is an unsupported type that cannot be converted into a
-            `JaxArray`.
     """
-    if isinstance(x, JaxArray):
-        return x
-    if isinstance(x, SwitcherooTensor):
-        return JaxArray(x)
-    if isinstance(x, (TorchTensor, TfTensor, MlxArray, PaxTensor, ZeroArray)):
-        return as_jax(jnp.asarray(x.tolist()))
-    if isinstance(x, KerasTensor):
-        return to_jax_array(x)
-    if isinstance(x, (int, float)) and not isinstance(x, bool):
-        return as_jax(jnp.asarray(float(x)))
-    if isinstance(x, (list, tuple)):
-        vals = [
-            float(item)
-            for item in x
-            if isinstance(item, (int, float)) and not isinstance(item, bool)
-        ]
-        return as_jax(jnp.asarray(vals))
-    raise TypeError(
-        f"Unsupported restored leaf type for JaxArray conversion: {type(x)}"
-    )
+    return raise_on_zoo_err(narrow_restored_leaf_result(x))
 
 
 def scalar_float(x: ArrayLikeSpec) -> float:
@@ -273,7 +280,7 @@ def scalar_float(x: ArrayLikeSpec) -> float:
     Returns:
         Extracted Python `float` value.
     """
-    return _to_tensor(x).item()
+    return float(_to_tensor(x).item())
 
 
 def to_jax_array(
@@ -281,8 +288,8 @@ def to_jax_array(
 ) -> JaxArray:
     """Convert any supported ecosystem tensor or numeric sequence into a `JaxArray`.
 
-    Wraps `SwitcherooTensor` instances directly in `JaxArray` and converts other
-    `zero-*` ecosystem tensors via `.tolist()` without invoking `numpy`.
+    Dispatches ecosystem tensors through their `FrontendDialectContract` `CheckedIso`
+    bridges (`convert_zoo_tensor_to_jax_result`) without invoking `numpy`.
 
     Args:
         tensor: Ecosystem tensor or nested numeric sequence to convert.
@@ -290,25 +297,81 @@ def to_jax_array(
     Returns:
         Converted `JaxArray` instance with preserved shape and values.
     """
-    ensure_eager_mode()
-    if isinstance(tensor, JaxArray):
-        return tensor
-    if isinstance(tensor, SwitcherooTensor):
-        return JaxArray(tensor)
-    if isinstance(tensor, KerasTensor):
-        if isinstance(tensor.data, SwitcherooTensor):
-            return JaxArray(tensor.data)
-        safe_shape = (
-            tuple(int(d) if isinstance(d, int) else 1 for d in tensor.shape)
-            if isinstance(tensor.shape, (list, tuple))
-            else ()
+    if isinstance(
+        tensor,
+        (
+            JaxArray,
+            SwitcherooTensor,
+            TorchTensor,
+            TfTensor,
+            MlxArray,
+            PaxTensor,
+            KerasTensor,
+            ZeroArray,
+        ),
+    ):
+        return raise_on_zoo_err(convert_zoo_tensor_to_jax_result(tensor))
+    with EagerExecutionScope(True):
+        if isinstance(tensor, (list, tuple, int, float)) and not isinstance(
+            tensor, bool
+        ):
+            return as_jax(jnp.asarray(tensor))
+        return as_jax(jnp.zeros(()))
+
+
+def assign_keras_var(
+    slot: KerasTensorLike | KerasVariable | SwitcherooTensor | None,
+    value: KerasTensor | KerasTensorLike,
+) -> None:
+    """Assign `value` into a `zero_keras` variable, `KerasTensor`, or compiler slot.
+
+    Args:
+        slot: Candidate `zero_keras` weight attribute on a built Keras layer.
+        value: Target `KerasTensor` or tensor-like payload to assign.
+    """
+    raw_sw: SwitcherooTensor = (
+        value.data
+        if isinstance(value, KerasTensor) and isinstance(value.data, SwitcherooTensor)
+        else (
+            value
+            if isinstance(value, SwitcherooTensor)
+            else to_compiler_tensor(to_jax_array(value))
         )
-        return as_jax(jnp.zeros(safe_shape))
-    if isinstance(tensor, (TorchTensor, TfTensor, MlxArray, PaxTensor, ZeroArray)):
-        return as_jax(jnp.asarray(tensor.tolist()))
-    if isinstance(tensor, (list, tuple, int, float)):
-        return as_jax(jnp.asarray(tensor))
-    return as_jax(jnp.zeros(()))
+    )
+    if isinstance(slot, KerasVariable):
+        slot.assign(value)
+    elif isinstance(slot, SwitcherooTensor):
+        slot[...] = raw_sw
+    elif isinstance(slot, KerasTensor):
+        slot.data = raw_sw
+
+
+def extract_linen_leaf(
+    root: FrozenDict | Mapping[str, FrozenEntry],
+    path: Sequence[str],
+    fallback: JaxArray,
+) -> JaxArray:
+    """Lookup a `JaxArray` leaf inside a nested Flax Linen `FrozenDict` variable tree.
+
+    Args:
+        root: Top-level `FrozenDict` or mapping returned by `linen.Module.init`.
+        path: Sequence of nested collection/submodule/parameter keys.
+        fallback: Fallback `JaxArray` returned when any path key is absent.
+
+    Returns:
+        Extracted `JaxArray` leaf (or `fallback` if `path` is absent).
+    """
+    cur: FrozenEntry = root
+    for key in path:
+        if isinstance(cur, (FrozenDict, Mapping)) and key in cur:
+            cur = cur[key]
+        else:
+            return fallback
+    if isinstance(cur, JaxArray):
+        return cur
+    if isinstance(cur, SwitcherooTensor):
+        return JaxArray(cur)
+    return fallback
 
 
 __all__ = [
@@ -317,14 +380,17 @@ __all__ = [
     "BatchDict",
     "CallableModelProtocol",
     "EagerExecutionScope",
+    "FrozenEntry",
     "GoldenSeedReport",
     "JaxArray",
     "JaxForwardFn",
     "JaxInitFn",
     "JaxModelPair",
     "JaxPyTree",
+    "KerasConfigValue",
     "KerasTensor",
     "KerasTensorLike",
+    "KerasVariable",
     "MlxArray",
     "NestedFloatSequence",
     "OptaxPyTree",
@@ -340,7 +406,11 @@ __all__ = [
     "ZooTensor",
     "as_jax",
     "as_restored_jax",
+    "assign_keras_var",
     "ensure_eager_mode",
+    "extract_linen_leaf",
+    "flax_ones_init",
+    "narrow_restored_leaf_result",
     "scalar_float",
     "to_compiler_tensor",
     "to_jax_array",

@@ -13,8 +13,14 @@ from zero_flax import nnx
 from zero_jax import random
 from zero_pax.types import Tensor as PaxTensor
 
+from ._algebra import (
+    BackendName,
+    raise_on_zoo_err,
+    raise_on_zoo_validation,
+    require_initialized,
+    validate_data_gen_request,
+)
 from ._types import (
-    VALID_BACKENDS,
     JaxArray,
     as_jax,
     ensure_eager_mode,
@@ -49,7 +55,7 @@ def _route_through_backend(
     base_arr: JaxArray,
     flat_vals: list[float],
     shape: tuple[int, ...],
-    backend: str,
+    backend: BackendName,
 ) -> JaxArray:
     """Materialize tensor values through the specified `zero-*` backend and normalize.
 
@@ -57,7 +63,7 @@ def _route_through_backend(
         base_arr: Reshape-ready `JaxArray` of shape `shape`.
         flat_vals: Flattened list of generated float values.
         shape: Target tensor shape.
-        backend: Selected backend name from `VALID_BACKENDS`.
+        backend: Validated canonical backend name from `VALID_BACKENDS`.
 
     Returns:
         Normalized `JaxArray` after routing through `backend`.
@@ -77,8 +83,9 @@ def _route_through_backend(
         )
         return to_jax_array(t_keras)
     if backend == "zero_tensorflow":
-        t_tf_raw = ztf.constant(flat_vals)
-        assert t_tf_raw is not None
+        t_tf_raw = raise_on_zoo_err(
+            require_initialized(ztf.constant(flat_vals), "zero_tensorflow.constant")
+        )
         t_tf = ztf.reshape(t_tf_raw, shape)
         return to_jax_array(t_tf)
     if backend == "zero_mlx":
@@ -97,6 +104,9 @@ def generate_random_tensor(
 ) -> JaxArray:
     """Generate a deterministic random tensor using the specified `zero-*` backend.
 
+    Validates `(shape, seed, backend)` via the applicative `validate_data_gen_request`
+    smart constructor before synthesizing deterministic SplitMix elements.
+
     Args:
         shape: Shape of the tensor to generate.
         seed: Random seed for reproducibility.
@@ -104,34 +114,23 @@ def generate_random_tensor(
 
     Returns:
         Generated random tensor as a `JaxArray`.
-
-    Raises:
-        ValueError: If `backend` is unsupported, if any dimension in `shape` is
-            negative, or if `len(shape)` exceeds 10.
     """
     ensure_eager_mode()
-    if backend not in VALID_BACKENDS:
-        raise ValueError(
-            f"Unsupported backend: {backend}. Must be one of {VALID_BACKENDS}"
-        )
-
-    if any(dim < 0 for dim in shape):
-        raise ValueError("Shape dimensions must be non-negative.")
-
-    if len(shape) > 10:
-        raise ValueError("Dimensionality exceeds safety limit of 10.")
-
-    key = as_jax(random.PRNGKey(seed))
+    req = raise_on_zoo_validation(
+        validate_data_gen_request(shape=shape, seed=seed, backend=backend)
+    )
+    concrete_shape: tuple[int, ...] = tuple(int(dim) for dim in req.shape)
+    key = as_jax(random.PRNGKey(int(req.seed)))
     key_seed = int(scalar_float(key[1]))
 
-    if len(shape) == 0:
+    if len(concrete_shape) == 0:
         scalar_val = _generate_splitmix_values(1, key_seed)[0]
         return as_jax(jnp.asarray(scalar_val))
 
-    if any(dim == 0 for dim in shape):
-        return as_jax(jnp.zeros(shape))
+    if any(dim == 0 for dim in concrete_shape):
+        return as_jax(jnp.zeros(concrete_shape))
 
-    total_elements = math.prod(shape)
+    total_elements = math.prod(concrete_shape)
     flat_vals = _generate_splitmix_values(total_elements, key_seed)
-    base_arr = as_jax(jnp.reshape(jnp.asarray(flat_vals), shape))
-    return _route_through_backend(base_arr, flat_vals, shape, backend)
+    base_arr = as_jax(jnp.reshape(jnp.asarray(flat_vals), concrete_shape))
+    return _route_through_backend(base_arr, flat_vals, concrete_shape, req.backend)

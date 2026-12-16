@@ -1,4 +1,4 @@
-"""Compliance check script verifying public API exports in `zero_zoo`."""
+"""Compliance check script verifying public API exports and plan files in `zero_zoo`."""
 
 from __future__ import annotations
 
@@ -13,16 +13,17 @@ import zero_zoo
 
 def check_compliance(
     plan_path: Path = Path("SEMANTIC_PLAN.md"),
-    todo_path: Path = Path("TODO.md"),
+    todo_path: Path = Path("TODO_PLAN.md"),
 ) -> int:
-    """Verify public `zero_zoo` exports against `__all__` and semantic plan files.
+    """Verify public `zero_zoo` exports against `__all__` and plan files.
 
     Args:
         plan_path: Path to `SEMANTIC_PLAN.md`.
-        todo_path: Path to `TODO.md` or `TODO_PLAN.md`.
+        todo_path: Path to `TODO_PLAN.md` or `TODO.md`.
 
     Returns:
-        `0` if compliant or if `plan_path` does not exist; `1` if missing exports exist.
+        `0` if compliant or if `plan_path` does not exist; `1` if `todo_path` is
+        empty or missing exports exist.
     """
     runtime_exports = set(zero_zoo.__all__)
     if todo_path.exists():
@@ -59,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = list(argv) if argv is not None else []
     plan_path = Path(args[0]) if len(args) >= 1 else Path("SEMANTIC_PLAN.md")
-    todo_path = Path(args[1]) if len(args) >= 2 else Path("TODO.md")
+    todo_path = Path(args[1]) if len(args) >= 2 else Path("TODO_PLAN.md")
     return check_compliance(plan_path=plan_path, todo_path=todo_path)
 
 

@@ -16,6 +16,8 @@ from zero_pax.types import Tensor as PaxTensor
 from zero_zoo._types import as_jax
 from zero_zoo.cnn import (
     ZeroPaxCNN,
+    _build_jax_pure_cnn_module,
+    build_canonical_cnn_weights,
     get_flax_cnn,
     get_keras_cnn,
     get_native_flax_linen_cnn,
@@ -158,17 +160,27 @@ def test_pax_cnn() -> None:
     pax_native = get_native_pax_cnn()
     pax_zero = get_zero_pax_cnn()
     pax_lazy = ZeroPaxCNN()
+    initial_setup = pax_lazy.is_setup
+    assert initial_setup is False
 
     x = PaxTensor([1.0] * 64, (4, 4, 4, 1))
     out_native = pax_native(x)
     out_zero = pax_zero(x)
     out_lazy = pax_lazy(x)
+    assert pax_zero.is_setup is True
 
     assert out_native.shape == (4, 2)
     assert out_zero.shape == (4, 2)
     assert out_lazy.shape == (4, 2)
     assert check_equivalence(out_native, out_zero)
     assert check_equivalence(out_native, out_lazy)
+
+    tf_cnn = get_zero_tensorflow_cnn()
+    assert tf_cnn(ztf.ones((4, 4, 4, 1)), is_training=True).shape == (4, 2)
+    assert tf_cnn(ztf.ones((4, 4, 4, 1)), is_training=False).shape == (4, 2)
+
+    pure_cnn = _build_jax_pure_cnn_module(build_canonical_cnn_weights())
+    assert pure_cnn.forward_fn([], {}, ()).is_err()
 
 
 def test_cnn_edge_cases() -> None:

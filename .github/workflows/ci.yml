@@ -3,137 +3,38 @@ name: CI Matrix & Quality Gate
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
 
-jobs:
-  test-matrix:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            arch: x86_64-linux
-            python-version: '3.12'
-            framework: base
-          - os: macos-latest
-            arch: aarch64-macos
-            python-version: '3.12'
-            framework: mlx
-    defaults:
-      run:
-        working-directory: zero-zoo
+permissions:
+  contents: read
 
+jobs:
+  lint-and-core:
+    runs-on: ubuntu-latest
     steps:
     - name: Checkout zero-zoo
       uses: actions/checkout@v7
-      with:
-        path: zero-zoo
 
-    - name: Checkout zero-jax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-jax
-        path: zero-jax
-
-    - name: Checkout zero-flax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-flax
-        path: zero-flax
-
-    - name: Checkout zero-pytorch
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-pytorch
-        path: zero-pytorch
-
-    - name: Checkout zero-keras
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-keras
-        path: zero-keras
-
-    - name: Checkout zero-tensorflow
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-tensorflow
-        path: zero-tensorflow
-
-    - name: Checkout zero-mlx
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-mlx
-        path: zero-mlx
-
-    - name: Checkout zero-pax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-pax
-        path: zero-pax
-
-    - name: Checkout zero-grain
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-grain
-        path: zero-grain
-
-    - name: Checkout zero-optax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-optax
-        path: zero-optax
-
-    - name: Checkout zero-orbax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-orbax
-        path: zero-orbax
-
-    - name: Checkout zero-chex
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-chex
-        path: zero-chex
-
-    - name: Set up Python ${{ matrix.python-version }}
+    - name: Set up Python 3.12
       uses: actions/setup-python@v7
       with:
-        python-version: ${{ matrix.python-version }}
+        python-version: '3.12'
 
-    - name: Install Dependencies
+    - name: Install Core & Dev Dependencies
       run: |
         python3 -m pip install --upgrade pip
-        pip install -r requirements-test.txt
-        pip install "pydantic>=2.0.0" "cdd @ git+https://github.com/offscale/cdd-python.git@master"
-        pip install \
-          "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.4/ml_switcheroo_ir-0.0.4-py3-none-any.whl" \
-          "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.1/ml_switcheroo_compiler-0.0.1-py3-none-any.whl"
-        pip install --no-deps \
-          "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.5/ml_ecosystem_snapshots-0.0.5-py3-none-any.whl"
-        python3 -c "import pathlib, ml_switcheroo_compiler; (pathlib.Path(ml_switcheroo_compiler.__file__).parent / 'py.typed').touch()"
-        pip install --no-deps -e ../zero-jax
-        pip install --no-deps -e ../zero-flax
-        pip install --no-deps -e ../zero-pytorch
-        pip install --no-deps -e ../zero-keras
-        pip install --no-deps -e ../zero-tensorflow
-        pip install --no-deps -e ../zero-mlx
-        pip install --no-deps -e ../zero-pax
-        pip install --no-deps -e ../zero-grain
-        pip install --no-deps -e ../zero-optax
-        pip install --no-deps -e ../zero-orbax
-        pip install --no-deps -e ../zero-chex
-        pip install --no-deps -e .
+        python3 -m pip install -r requirements-dev.txt
+        python3 -m pip install -r requirements.txt
+        python3 -m pip install --no-deps -e .
 
     - name: Code Formatting & Linting (Ruff)
-      if: matrix.framework == 'base'
       run: |
         ruff format --check .
         ruff check .
 
     - name: Static AST Typing, Docs, Dependencies & Compliance
-      if: matrix.framework == 'base'
       run: |
         python3 scripts/lint_typing.py
         python3 scripts/check_docs.py
@@ -141,37 +42,208 @@ jobs:
         python3 scripts/check_compliance.py
 
     - name: Strict Type Checking (Mypy)
-      if: matrix.framework == 'base'
       run: mypy --strict src/zero_zoo scripts tests
 
     - name: Docstring Coverage (100% Gate)
-      if: matrix.framework == 'base'
       run: interrogate -vv -f 100 -M -i src/zero_zoo scripts tests
 
-    - name: Run Full Test Suite & Dialect Markers (Linux)
-      if: matrix.framework == 'base'
+    - name: Run Core, IR Sanity & 23-Backend Lowering Suite
+      env:
+        COVERAGE_FILE: .coverage.core
       run: |
         pytest
+        python3 scripts/check_function_coverage.py coverage.json src/zero_zoo scripts tests
         pytest tests -m torch --no-cov
         pytest tests -m tf --no-cov
         pytest tests -m jax --no-cov
         pytest tests -m pax --no-cov
+        pytest tests -m ir_sanity --no-cov
 
-    - name: Run MLX Dialect Tests (aarch64-macos)
-      if: matrix.framework == 'mlx'
-      run: |
-        pytest tests -m mlx --no-cov
-
-    - name: Verify Coverage & Badges
-      if: matrix.framework == 'base'
+    - name: Verify Coverage Badges & Build Universal Wheel
       run: |
         python3 scripts/update_badges.py
         if ! git diff --exit-code README.md; then
-          echo "Coverage badges in README.md are out of date. Please run pre-commit or the update badges script locally and commit the changes."
+          echo "Coverage badges in README.md are out of date."
           exit 1
         fi
+        python3 -m build --no-isolation
 
-    - name: Build Package
-      if: matrix.framework == 'base'
-      run: python3 -m build
+    - name: Upload Core Coverage Data
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-core
+        path: .coverage.core
 
+  backend-matrix-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: numpy
+            reqs: requirements-backend-numpy.txt
+            suite: test_backend_numpy.py
+          - backend: jax
+            reqs: requirements-backend-jax.txt
+            suite: test_backend_jax.py
+          - backend: edge_stablehlo
+            reqs: requirements-backend-jax.txt
+            suite: test_backend_edge_stablehlo.py
+          - backend: pytorch
+            reqs: requirements-backend-pytorch.txt
+            suite: test_backend_pytorch.py
+          - backend: tensorflow
+            reqs: requirements-backend-tensorflow.txt
+            suite: test_backend_tensorflow.py
+          - backend: keras
+            reqs: requirements-backend-keras.txt
+            suite: test_backend_keras.py
+          - backend: dask
+            reqs: requirements-backend-dask.txt
+            suite: test_backend_dask.py
+          - backend: numba
+            reqs: requirements-backend-numba.txt
+            suite: test_backend_numba.py
+          - backend: sparse
+            reqs: requirements-backend-sparse.txt
+            suite: test_backend_sparse.py
+          - backend: awkward
+            reqs: requirements-backend-awkward.txt
+            suite: test_backend_awkward.py
+          - backend: pyarrow_compute
+            reqs: requirements-backend-pyarrow.txt
+            suite: test_backend_pyarrow_compute.py
+          - backend: edge_onnx
+            reqs: requirements-backend-onnx.txt
+            suite: test_backend_edge_onnx.py
+          - backend: edge_wasm_simd
+            reqs: ""
+            suite: test_backend_edge_wasm_simd.py
+    steps:
+    - name: Checkout zero-zoo
+      uses: actions/checkout@v7
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+
+    - name: Set up Emscripten & Node (WASM SIMD)
+      if: matrix.backend == 'edge_wasm_simd'
+      uses: mymindstorm/setup-emsdk@v16
+
+    - name: Install Isolated Backend Runtime
+      run: |
+        python3 -m pip install --upgrade pip
+        python3 -m pip install -r requirements-test.txt
+        python3 -m pip install -r requirements.txt
+        if [ -n "${{ matrix.reqs }}" ]; then
+          python3 -m pip install -r "${{ matrix.reqs }}"
+        fi
+        python3 -m pip install --no-deps -e .
+
+    - name: Execute Backend AOT & Lowering Suite (${{ matrix.backend }})
+      env:
+        COVERAGE_FILE: .coverage.linux-${{ matrix.backend }}
+      run: |
+        pytest -o addopts="" --cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch "tests/backends/${{ matrix.suite }}"
+
+    - name: Upload Backend Coverage Shard
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-linux-${{ matrix.backend }}
+        path: .coverage.linux-${{ matrix.backend }}
+
+  backend-matrix-macos-arm64:
+    runs-on: macos-latest
+    steps:
+    - name: Checkout zero-zoo
+      uses: actions/checkout@v7
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+
+    - name: Install Apple Silicon MLX & Zoo Dependencies
+      run: |
+        python3 -m pip install --upgrade pip
+        python3 -m pip install -r requirements-test.txt
+        python3 -m pip install -r requirements.txt
+        python3 -m pip install -r requirements-backend-mlx.txt
+        python3 -m pip install --no-deps -e .
+
+    - name: Run MLX Dialect, MLX Backend & Metal Backend Suites
+      env:
+        COVERAGE_FILE: .coverage.macos-arm64
+      run: |
+        pytest tests -m mlx --no-cov
+        pytest -o addopts="" --cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch tests/backends/test_backend_mlx.py tests/backends/test_backend_metal.py
+
+    - name: Upload macOS Coverage Shard
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-macos-arm64
+        path: .coverage.macos-arm64
+
+  coverage-gate:
+    needs: [lint-and-core, backend-matrix-linux, backend-matrix-macos-arm64]
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout zero-zoo
+      uses: actions/checkout@v7
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+
+    - name: Install Coverage Tooling
+      run: |
+        python3 -m pip install --upgrade pip
+        python3 -m pip install -r requirements-test.txt
+
+    - name: Download All Matrix Coverage Shards
+      uses: actions/download-artifact@v8
+      with:
+        pattern: coverage-*
+        merge-multiple: true
+
+    - name: Concatenate Coverage & Enforce 100% Line, Branch & Function Gate
+      run: |
+        python3 -m coverage combine .coverage.*
+        python3 -m coverage json -o coverage.json
+        python3 -m coverage report --show-missing --fail-under=100
+        python3 scripts/check_function_coverage.py coverage.json src/zero_zoo scripts tests
+
+  release:
+    needs: [lint-and-core, backend-matrix-linux, backend-matrix-macos-arm64, coverage-gate]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Checkout zero-zoo
+      uses: actions/checkout@v7
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+
+    - name: Build Universal Wheel
+      run: |
+        python3 -m pip install --upgrade pip
+        pip install -r requirements-dev.txt
+        python3 -m build --wheel --no-isolation
+        ls -la dist/*-py3-none-any.whl
+
+    - name: Publish Universal Wheel to GitHub Release
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+          gh release upload "${GITHUB_REF_NAME}" dist/*-py3-none-any.whl --clobber
+        else
+          gh release create "${GITHUB_REF_NAME}" dist/*-py3-none-any.whl --title "${GITHUB_REF_NAME}" --generate-notes
+        fi

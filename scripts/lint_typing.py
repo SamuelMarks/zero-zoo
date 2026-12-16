@@ -1,4 +1,4 @@
-"""AST-based static typing and reflection linter for Zero Zoo."""
+"""AST-based static typing, anti-dunder, and reflection linter for Zero Zoo."""
 
 from __future__ import annotations
 
@@ -21,9 +21,13 @@ BANNED_CALLS: frozenset[str] = frozenset(
         "locals",
         "eval",
         "exec",
+        "compile",
+        "__import__",
         "cast",
     }
 )
+
+BANNED_METHOD_CALLS: frozenset[str] = frozenset({"cast", "unwrap"})
 
 BANNED_NAMES: frozenset[str] = frozenset({"Any", "object"})
 
@@ -32,13 +36,28 @@ BANNED_DUNDERS: frozenset[str] = frozenset(
         "__dict__",
         "__setattr__",
         "__getattribute__",
+        "__getattr__",
+        "__delattr__",
         "__new__",
         "__class__",
+        "__name__",
+        "__bases__",
+        "__mro__",
+        "__subclasses__",
+        "__globals__",
+        "__code__",
+        "__closure__",
+        "__func__",
+        "__self__",
+        "__qualname__",
+        "__annotations__",
+        "__doc__",
     }
 )
 
 TYPE_IGNORE_MARKER: str = "#" + " type: ignore"
 PRAGMA_NO_COVER_MARKER: str = "#" + " pragma: no cover"
+PRAGMA_NO_BRANCH_MARKER: str = "#" + " pragma: no branch"
 NOQA_MARKER: str = "#" + " noqa"
 
 
@@ -58,10 +77,8 @@ def _check_comments(source: str, file_path: Path) -> list[str]:
             errors.append(
                 f"{file_path}:{lineno}: Banned '{TYPE_IGNORE_MARKER}' comment."
             )
-        if PRAGMA_NO_COVER_MARKER in line:
-            errors.append(
-                f"{file_path}:{lineno}: Banned '{PRAGMA_NO_COVER_MARKER}' comment."
-            )
+        if PRAGMA_NO_COVER_MARKER in line or PRAGMA_NO_BRANCH_MARKER in line:
+            errors.append(f"{file_path}:{lineno}: Banned coverage pragma comment.")
         if NOQA_MARKER in line:
             errors.append(f"{file_path}:{lineno}: Banned '{NOQA_MARKER}' comment.")
     return errors
@@ -105,6 +122,57 @@ def _check_function_annotations(
     return errors
 
 
+def _check_ast_node(node: ast.AST, file_path: Path, is_src: bool) -> list[str]:
+    """Inspect a single AST node for typing, reflection, assert, and dunder violations.
+
+    Args:
+        node: AST node to inspect.
+        file_path: Path to the Python file being inspected.
+        is_src: Whether `file_path` resides under `src/zero_zoo`.
+
+    Returns:
+        List of violation messages for `node`.
+    """
+    errors: list[str] = []
+    if is_src and isinstance(node, ast.Assert):
+        errors.append(
+            f"{file_path}:{node.lineno}: Banned 'assert' statement in src/zero_zoo."
+        )
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        errors.extend(_check_function_annotations(node, file_path))
+    elif isinstance(node, ast.ImportFrom):
+        for alias in node.names:
+            if alias.name in ("Any", "cast") or (
+                is_src and alias.name == "TYPE_CHECKING"
+            ):
+                errors.append(
+                    f"{file_path}:{node.lineno}: Banned import '{alias.name}'."
+                )
+    elif isinstance(node, ast.Name):
+        if node.id in BANNED_NAMES or (is_src and node.id == "TYPE_CHECKING"):
+            errors.append(
+                f"{file_path}:{node.lineno}: Banned type/name '{node.id}' used."
+            )
+    elif isinstance(node, ast.Attribute):
+        if node.attr in BANNED_NAMES or node.attr in BANNED_DUNDERS:
+            errors.append(
+                f"{file_path}:{node.lineno}: Banned attribute '{node.attr}' used."
+            )
+    elif isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id in BANNED_CALLS:
+            errors.append(
+                f"{file_path}:{node.lineno}: Banned call '{node.func.id}' used."
+            )
+        elif (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in BANNED_METHOD_CALLS
+        ):
+            errors.append(
+                f"{file_path}:{node.lineno}: Banned method '.{node.func.attr}()' used."
+            )
+    return errors
+
+
 def check_file(file_path: Path) -> list[str]:
     """Scan a single Python file for typing, reflection, and comment violations.
 
@@ -117,27 +185,10 @@ def check_file(file_path: Path) -> list[str]:
     source = file_path.read_text(encoding="utf-8")
     errors = _check_comments(source, file_path)
     tree = ast.parse(source, filename=str(file_path))
+    is_src = "zero_zoo" in file_path.parts
 
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            errors.extend(_check_function_annotations(node, file_path))
-        elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
-            errors.append(
-                f"{file_path}:{node.lineno}: Banned type/name '{node.id}' used."
-            )
-        elif isinstance(node, ast.Attribute):
-            if node.attr in BANNED_NAMES or node.attr in BANNED_DUNDERS:
-                errors.append(
-                    f"{file_path}:{node.lineno}: Banned attribute '{node.attr}' used."
-                )
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in BANNED_CALLS
-        ):
-            errors.append(
-                f"{file_path}:{node.lineno}: Banned call '{node.func.id}' used."
-            )
+        errors.extend(_check_ast_node(node, file_path, is_src))
 
     return errors
 

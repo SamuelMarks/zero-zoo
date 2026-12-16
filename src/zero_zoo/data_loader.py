@@ -5,6 +5,11 @@ from __future__ import annotations
 import zero_grain
 import zero_jax.numpy as jnp
 
+from ._algebra import (
+    raise_on_zoo_err,
+    validate_batch_size,
+    validate_random_seed,
+)
 from ._types import BatchDict, JaxArray, as_jax, ensure_eager_mode, scalar_float
 from .data_gen import generate_random_tensor
 
@@ -28,7 +33,7 @@ class SyntheticSequenceDataSource(zero_grain.RandomAccessDataSource[BatchDict]):
         """
         self.dataset_size: int = dataset_size
         self.seq_len: int = seq_len
-        self.seed: int = seed
+        self.seed: int = int(validate_random_seed(seed))
 
     def __len__(self) -> int:
         """Return the number of records in the data source.
@@ -72,34 +77,31 @@ def mock_zero_grain_loader(
 
     Returns:
         List of batch dictionaries containing `"inputs"` and `"targets"` arrays.
-
-    Raises:
-        ValueError: If `batch_size` is negative.
     """
     ensure_eager_mode()
-    if batch_size < 0:
-        raise ValueError("batch_size cannot be negative.")
+    checked_batch_size = int(raise_on_zoo_err(validate_batch_size(batch_size)))
+    checked_seed = int(validate_random_seed(seed))
 
-    if batch_size == 0 or dataset_size <= 0:
+    if checked_batch_size == 0 or dataset_size <= 0:
         return []
 
     base_source = SyntheticSequenceDataSource(
         dataset_size=dataset_size,
         seq_len=10,
-        seed=seed,
+        seed=checked_seed,
     )
     base_dataset = zero_grain.MapDataset.source(base_source)
     total_records = len(base_dataset)
 
     batches: list[BatchDict] = []
-    for batch_idx, start_idx in enumerate(range(0, total_records, batch_size)):
-        current_batch_size = min(batch_size, total_records - start_idx)
-        seq_len = 5 + ((seed + batch_idx * 3) % 10) if variable_seq_len else 10
+    for batch_idx, start_idx in enumerate(range(0, total_records, checked_batch_size)):
+        current_batch_size = min(checked_batch_size, total_records - start_idx)
+        seq_len = 5 + ((checked_seed + batch_idx * 3) % 10) if variable_seq_len else 10
         batch_source = (
             SyntheticSequenceDataSource(
                 dataset_size=dataset_size,
                 seq_len=seq_len,
-                seed=seed,
+                seed=checked_seed,
             )
             if variable_seq_len
             else base_source

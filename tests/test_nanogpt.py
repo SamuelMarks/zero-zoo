@@ -17,6 +17,8 @@ from zero_zoo._types import as_jax
 from zero_zoo.matrix_runner import check_equivalence
 from zero_zoo.nanogpt import (
     ZeroPaxNanoGPT,
+    _build_jax_pure_nanogpt_module,
+    build_canonical_nanogpt_weights,
     get_flax_nanogpt,
     get_keras_nanogpt,
     get_native_flax_linen_nanogpt,
@@ -156,17 +158,23 @@ def test_pax_nanogpt() -> None:
     pax_native = get_native_pax_nanogpt()
     pax_zero = get_zero_pax_nanogpt()
     pax_lazy = ZeroPaxNanoGPT()
+    initial_setup = pax_lazy.is_setup
+    assert initial_setup is False
 
     x = PaxTensor([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], (2, 5))
     out_native = pax_native(x)
     out_zero = pax_zero(x)
     out_lazy = pax_lazy(x)
+    assert pax_zero.is_setup is True
 
     assert out_native.shape == (2, 5, 10)
     assert out_zero.shape == (2, 5, 10)
     assert out_lazy.shape == (2, 5, 10)
     assert check_equivalence(out_native, out_zero)
     assert check_equivalence(out_native, out_lazy)
+
+    pure_gpt = _build_jax_pure_nanogpt_module(build_canonical_nanogpt_weights())
+    assert pure_gpt.forward_fn([], {}, ()).is_err()
 
 
 def test_nanogpt_edge_cases() -> None:

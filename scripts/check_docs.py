@@ -11,6 +11,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts import collect_python_files
 
+BANNED_STUB_DOCSTRINGS: frozenset[str] = frozenset(
+    {"Initialize.", "Test function.", "Placeholder."}
+)
+
 
 def _has_non_none_return(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Check whether a function returns a non-`None` value by its annotation.
@@ -23,6 +27,8 @@ def _has_non_none_return(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """
     if node.name == "__init__" or node.returns is None:
         return False
+    if isinstance(node.returns, ast.Name) and node.returns.id in ("None", "NoReturn"):
+        return False
     return not (isinstance(node.returns, ast.Constant) and node.returns.value is None)
 
 
@@ -33,16 +39,37 @@ def _has_direct_raise(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         node: AST function definition node.
 
     Returns:
-        `True` if the function directly raises an exception.
+        `True` if the function directly raises an exception outside nested scopes.
     """
-    for child in ast.walk(node):
-        if child is not node and isinstance(
-            child, (ast.FunctionDef, ast.AsyncFunctionDef)
-        ):
+    stack: list[ast.AST] = list(node.body)
+    while stack:
+        child = stack.pop()
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         if isinstance(child, ast.Raise):
             return True
+        stack.extend(ast.iter_child_nodes(child))
     return False
+
+
+def _extract_args_section(doc: str) -> str:
+    """Extract the `Args:` block from a Google-style docstring.
+
+    Args:
+        doc: Full docstring text.
+
+    Returns:
+        Substring following `Args:` up to the next section header, or `""`.
+    """
+    idx = doc.find("Args:")
+    if idx == -1:
+        return ""
+    after = doc[idx + len("Args:") :]
+    next_sec = re.search(
+        r"(?m)^\s*(Returns|Yields|Raises|Attributes|Note|Notes):",
+        after,
+    )
+    return after[: next_sec.start()] if next_sec is not None else after
 
 
 def _check_function_docstring(
@@ -62,11 +89,15 @@ def _check_function_docstring(
     """
     errors: list[str] = []
     doc = ast.get_docstring(node)
-    if not doc:
+    if not doc or not doc.strip():
         errors.append(
             f"{file_path}:{node.lineno}: Function '{node.name}' missing docstring."
         )
         return errors
+    if doc.strip() in BANNED_STUB_DOCSTRINGS:
+        errors.append(
+            f"{file_path}:{node.lineno}: '{node.name}' uses banned stub docstring."
+        )
 
     param_names: list[str] = []
     for arg in (
@@ -79,16 +110,20 @@ def _check_function_docstring(
     if node.args.kwarg is not None:
         param_names.append(f"**{node.args.kwarg.arg}")
 
-    if param_names and "Args:" not in doc:
-        errors.append(
-            f"{file_path}:{node.lineno}: '{node.name}' missing 'Args:' section."
-        )
-    for param in param_names:
-        escaped = re.escape(param)
-        if not re.search(rf"(?m)^\s*{escaped}\s*:", doc):
+    if param_names:
+        args_section = _extract_args_section(doc)
+        if not args_section:
             errors.append(
-                f"{file_path}:{node.lineno}: Param '{param}' missing in '{node.name}'."
+                f"{file_path}:{node.lineno}: '{node.name}' missing 'Args:' section."
             )
+        else:
+            for param in param_names:
+                escaped = re.escape(param)
+                if not re.search(rf"(?m)^\s*{escaped}\s*:", args_section):
+                    errors.append(
+                        f"{file_path}:{node.lineno}: Param '{param}' missing in "
+                        f"'{node.name}'."
+                    )
 
     if _has_non_none_return(node) and "Returns:" not in doc and "Yields:" not in doc:
         errors.append(
@@ -116,13 +151,15 @@ def check_file_docs(file_path: Path) -> list[str]:
     tree = ast.parse(source, filename=str(file_path))
     errors: list[str] = []
 
-    if not ast.get_docstring(tree):
+    mod_doc = ast.get_docstring(tree)
+    if not mod_doc or not mod_doc.strip():
         errors.append(f"{file_path}:1: Module missing docstring.")
 
     require_raises = "zero_zoo" in file_path.parts
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
-            if not ast.get_docstring(node):
+            cls_doc = ast.get_docstring(node)
+            if not cls_doc or not cls_doc.strip():
                 errors.append(
                     f"{file_path}:{node.lineno}: Class '{node.name}' missing docstring."
                 )

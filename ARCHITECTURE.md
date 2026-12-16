@@ -1,122 +1,74 @@
-# `zero-zoo` Architecture: The Proving Grounds
+# `zero-zoo` Architecture: End-to-End Frontend $\to$ IR $\to$ 23-Backend Proving Ground
 
-**Repository Context:** This document details the specific architectural design and testing methodologies within the `zero-zoo` repository. 
-
-While the [`zero-*`](https://github.com/SamuelMarks?tab=repositories&q=zero-) API-compatible shells and the [`ml-switcheroo-compiler`](https://github.com/SamuelMarks/ml-switcheroo-compiler) ecosystem provide the tools to trace, compile, and execute machine learning models across multiple frontends and backends, **`zero-zoo` provides the mathematical guarantees.** 
-
-It acts as the verification layer, utilizing a vast **zoo of models** to ensure complete parity between our custom ML toolchain and industry-standard native frameworks.
+**Repository Context:** This document details the dual-mode compilation bridge, algebraic typing spine, IR semantic contracts, 23-backend lowering suites, and multi-OS coverage concatenation pipeline in `zero-zoo` (`v0.0.3`).
 
 ---
 
-## 1. Architectural Philosophy: The $N \times M$ Translation
+## 1. End-to-End Compilation & Verification Pipeline
 
-The Abstract ML ecosystem traces $N$ frontends down to an IR, and executes them on $M$ backends. This creates an immense surface area for numerical bugs, subtle API drift, and gradient accumulation errors. 
+`zero-zoo` validates every stage of the Abstract ML Compiler stack without mocking or emulating target hardware:
 
-To solve this, `zero-zoo` adopts a **black-box equivalence architecture**. We define complex models (MLPs, CNNs, Transformers) natively in multiple standard ML "dialects", then define the exact same models using our `zero-*` proxy APIs. We inject identical seeds and inputs into both, step them forward and backward, and assert identical outputs.
+1. **7 `zero-*` Frontends (8 Dialects):** `zero-flax` (`nnx.Module` & `linen.Module`), `zero-pax` (`BasePraxisLayer`), `zero-jax` (`PurePyTreeModule`), `zero-keras` (`Layer`/`Sequential`), `zero-mlx` (`mlx.nn.Module`), `zero-pytorch` (`torch.nn.Module`), and `zero-tensorflow` (`ztf.Module`).
+2. **Dual-Mode Routing (`src/zero_zoo/compiler_bridge.py`):**
+   - **Eager Mode (`run_eager_with_ir_audit`):** Executes frontend models inside `eager_ir_audit_scope`, verifying `get_eager_ir_step_count() > 0` and auditing retained `ProvenGraph[AcyclicAndSchemaPhase]` witnesses.
+   - **Ahead-of-Time Mode (`trace_aot_to_verified_ir`):** Functionalizes modules via each framework's `FrontendDialectContract`, captures the `LogicalGraph`, strips offline diagnostic nodes, runs `dce_transform` + `cse_transform`, upgrades through all four `ml-switcheroo-ir` proof phases to `ProvenGraph[FullyVerifiedPhase]` (`hallucination_score == 0.0`), and verifies `IrSemanticContract` operator families, lossless JSON round-trips, `evaluate_graph` parity, and 8-way cross-frontend equivalence (`verify_cross_frontend_ir_alignment`).
+   - **Reverse-Mode AD (`trace_and_verify_training_grad_ir`):** Differentiates forward/loss `ProvenGraph[FullyVerifiedPhase]` bundles via `grad_proven` and certifies the backward gradient graph to `ProvenGraph[FullyVerifiedPhase]`.
+3. **23 Compiler Backends (`lower_ir_to_backend_artifact`, `lower_and_verify_backend`):** Lowers certified `ProvenGraph[FullyVerifiedPhase]` workloads to all 23 `ml-switcheroo-compiler` targets, executing real `compile_aot` binary/runtime numerical parity whenever the host toolchain/GPU is present and skipping cleanly (`pytest.skip`) when absent.
 
-### The Ecosystem Components
-- **The $N$ Frontends (Tested Here):** [`zero-flax`](https://github.com/SamuelMarks/zero-flax), [`zero-jax`](https://github.com/SamuelMarks/zero-jax), [`zero-keras`](https://github.com/SamuelMarks/zero-keras), [`zero-mlx`](https://github.com/SamuelMarks/zero-mlx), [`zero-pax`](https://github.com/SamuelMarks/zero-pax), [`zero-pytorch`](https://github.com/SamuelMarks/zero-pytorch), and [`zero-tensorflow`](https://github.com/SamuelMarks/zero-tensorflow).
-- **The Core Compiler:** [`ml-switcheroo-compiler`](https://github.com/SamuelMarks/ml-switcheroo-compiler).
-- **The $M$ Internal Backends:** `zero-zoo` routes execution and deterministic data generation through `zero-*` and pure-Python compiler backends (`zero_jax`, `zero_flax`, `zero_torch`, `zero_keras`, `zero_tensorflow`, `zero_mlx`, `zero_pax`, and `pure_python`) with zero direct dependency on native `numpy`, `jax`, `torch`, `tensorflow`, `keras`, `flax`, `mlx`, or `cupy` outside of dedicated parity tests (`tests/test_parity.py`).
+---
 
-## 2. The Model Zoo Directory
+## 2. Internal Algebraic Spine (`src/zero_zoo/_algebra/`)
 
-To provide comprehensive coverage of ML operations, the current working directory houses a literal **zoo of models**. 
+- **Closed Error Sum Type (`errors.py`):** 20 immutable `@dataclass(frozen=True)` fault variants united under `ZeroZooDomainError` (including `EagerIrBypassFault`, `IrTraceCaptureFault`, `IrSchemaValidationFault`, `IrGroundingFault`, `IrSemanticSanityFault`, `BackendLoweringFault`, and `BackendExecutionMismatchFault`) with exhaustive `assert_never` catamorphism (`fold_zero_zoo_error`) and `Eq` / `Pretty` witnesses.
+- **Smart Constructors (`identifiers.py`):** Total parsers for `FrontendShellName` (7), `FrontendDialectId` (8), `ExecutionMode` (2), `WorkloadName` (7), and `CompilerBackendName` (23).
+- **Dialect Bridges & Layout Permutations (`dialects.py`):** Registry over all 11 `zero-*` `FrontendDialectContract` singletons, `CheckedIso` tensor conversions, and exact spatial/kernel layout bijections (`NHWC <-> NCHW`, `HWIO -> OIHW`, `HWIO -> OHWI`, `permute_nhwc_flatten_fc_to_nchw`).
+- **VJP Harmony Preload (`_preload.py`):** Ensures order-independent coexistence of all frontend VJP tables and analytical `ConvGeneralDilated`, `Permute`, `Cast`, `Concat`, and `ConstantOfShape` reverse-mode rules.
 
-For every architecture, we provide implementations in all supported **native dialects**:
-- **Flax NNX**
-- **Flax Linen**
-- **Pax**
-- **JAX**
-- **PyTorch**
-- **TensorFlow**
-- **Keras**
+---
 
-The canonical architectures currently in the zoo include:
-- **MLP (`mlp.py`):** Tests fundamental dense matrix multiplications, basic activations, and linear layers.
-- **CNN (`cnn.py`):** Tests spatial operations, pooling layers, padding parity, and NCHW/NHWC layout transformations.
-- **NanoGPT (`nanogpt.py`):** Tests complex tensor permutations, causal masking, softmax numerics, and embedding layer gradients.
-- **Gemma & Qwen (`gemma.py`, `qwen.py`):** Tests advanced LLM specific operations like RoPE (Rotary Position Embeddings), KV-Caching behavior, and SwiGLU activations.
+## 3. Canonical Workloads (`src/zero_zoo/`)
 
-## 3. Core Testing Components
+| Module | Architecture / Pipeline | Shared Weights & Verification |
+| :--- | :--- | :--- |
+| `mlp.py` | 2-Layer `Linear -> BatchNorm -> ReLU -> Linear` | `CanonicalMlpWeights` (`FrozenTensorArchive`), 8-dialect Eager & AoT |
+| `cnn.py` | `Conv2D(3x3 SAME) -> BatchNorm -> ReLU -> Flatten -> Linear` | `CanonicalCnnWeights`, layout-bijective 8-dialect Eager & AoT |
+| `nanogpt.py` | `Embedding -> 2-Head Self-Attention -> LayerNorm -> Head` | `CanonicalNanoGptWeights`, 8-dialect Eager & AoT |
+| `gemma.py` | `RMSNorm`, per-head `RoPE`, GQA, `GeGLU`, `zero-orbax` | `CanonicalGemma4Weights`, 8-dialect Eager & AoT |
+| `qwen.py` | `RMSNorm`, `QK-Norm`, configurable `RoPE`, GQA, `SwiGLU` | `CanonicalQwen3Weights`, 8-dialect Eager & AoT |
+| `mnist.py` & `golden_seed.py` | Multi-step Adam/SGD via `grad_proven`, `zero-grain`, `zero-optax`, `zero-orbax` | 7-frontend Eager & AoT trajectory equivalence |
+| `headless_ci.py` | Edge lowering (`webgpu`, `edge_wasm_simd`, `edge_webgl`, `edge_onnx`, `edge_stablehlo`) | Shader/wire header validation + `emcc`/`node` `.wasm` verification |
 
-The repository is structured around three primary testing paradigms.
+---
 
-### 3.1 The Matrix Runner (`matrix_runner.py`)
-Because our dialects have different execution paradigms (eager object-oriented in PyTorch, pure functional in JAX), the Matrix Runner normalizes these executions into a common functional interface: `(init_fn, forward_fn)`.
+## 4. Isolation, Packaging & Multi-OS Concatenated Coverage CI
 
-- **State Normalization:** Extracts weights from stateful PyTorch/Keras models and flattens JAX pytrees, ensuring we compare raw parameter buffers via `zero_jax.numpy` arrays and `SwitcherooTensor` wrappers without invoking `.numpy()`.
-- **Precision Management:** Handles `float32` / `bfloat16` parity checks across different `zero-*` and compiler execution backends.
-
-### 3.2 Golden Seed Testing (`golden_seed.py`)
-Checking a single forward pass is insufficient for validating automatic differentiation (AD) engines. We must guarantee stability over time.
-
-1. **Initialize** both reference dialect models and `zero-*` models using an explicit, hardcoded PRNG key ("Golden Seed").
-2. **Execute** a training loop for `K` steps.
-3. **Assert** that the gradients computed by the `ml-switcheroo-compiler` match the reference dialect's AD engine at each step.
-4. **Assert** that optimizer updates result in identical weights at step `K`.
-
-### 3.3 Headless CI & Browser Execution (`headless_ci.py`)
-Once a model passes simulation using one of the `zero-*` or `pure_python` execution backends, it must be tested against the final compiled execution environments like WASM/WebGPU.
-
-1. The WASM/WGSL payload is generated by the compiler.
-2. The `headless_ci.py` script validates the compiled binary payload and verifies that reference tensors contain finite values.
-3. The resulting tensors are diffed against the golden `zero_jax.numpy` arrays.
-
-### 3.4 Dependency Isolation & Singular Parity Exception
-- **`src/zero_zoo/`, `scripts/`, and non-parity `tests/test_*.py`:** Strictly forbidden from importing third-party numerical or ML packages (`numpy`, `jax`, `flax`, `torch`, `tensorflow`, `keras`, `mlx`, `cupy`, `scipy`, etc.). Enforced by `scripts/check_deps.py`.
-- **`tests/test_parity.py` (`@pytest.mark.parity`):** The singular exception permitted to import reference `numpy` (or optional native frameworks) to assert numerical equivalence against `zero-*` implementations.
-- **Upstream Wheel Context:** Note that `ml-switcheroo-compiler` v0.0.1 (`backends/numpy/eager/__init__.py`) and `ml-ecosystem-snapshots` v0.0.5 (`frameworks/__init__.py`) contain upstream module-level imports in their prebuilt wheels; `zero-zoo` itself never imports `numpy` or calls `SwitcherooTensor.numpy()`.
-
-## 4. Ecosystem Dependency Graph
-
-Because `zero-zoo` is the final validation tier, it sits at the top of the ecosystem's dependency graph. It imports and interacts with the `zero-*` shells and compiler core.
+- **Strict Import Isolation (`scripts/check_deps.py`):** `src/zero_zoo/` depends solely on `ml-switcheroo-ir` (`v0.0.10`), `ml-switcheroo-compiler` (`v0.0.5`), and the 11 `zero-*` packages (`requirements.txt`). Optional third-party backend runtimes live in `requirements-backend-*.txt` and may only be imported inside `tests/backends/` (plus `numpy` in `tests/test_parity.py`).
+- **Zero Simulators / Concatenated CI (`.github/workflows/ci.yml` & `tox.ini`):** Linux (`lint-and-core`, `backend-matrix-linux`) and Apple Silicon (`backend-matrix-macos-arm64`) jobs emit `.coverage.*` shards combined in `coverage-gate` (`coverage combine` + `--fail-under=100` + `scripts/check_function_coverage.py`).
 
 ```mermaid
-graph TD
-    subgraph "Verification Tier (This Repo)"
-        ZZ[zero-zoo / The Model Zoo]
+flowchart TD
+    subgraph Frontends["7 zero-* Frontends (8 Dialects)"]
+        ZF["zero-flax (NNX + Linen)"]
+        ZPX["zero-pax (Praxis)"]
+        ZJ["zero-jax (PyTree)"]
+        ZK["zero-keras"]
+        ZM["zero-mlx"]
+        ZPT["zero-pytorch"]
+        ZTF["zero-tensorflow"]
     end
 
-    subgraph "API-Compatible Shells"
-        ZJ[zero-jax]
-        ZF[zero-flax]
-        ZP[zero-pytorch]
-        ZK[zero-keras]
-        ZT[zero-tensorflow]
-        ZM[zero-mlx]
-        ZPX[zero-pax]
-        ZG[zero-grain]
-        ZO[zero-optax]
-        ZOR[zero-orbax]
-        ZC[zero-chex]
+    subgraph Bridge["Dual-Mode Compiler Bridge (compiler_bridge.py)"]
+        EAGER["Eager IR Audit (ProvenGraph[AcyclicAndSchemaPhase])"]
+        AOT["AoT & grad_proven (ProvenGraph[FullyVerifiedPhase])"]
     end
 
-    subgraph "Compilation & IR Core"
-        COMP[ml-switcheroo-compiler]
-        IR[ml-switcheroo-ir]
-        SNAP[ml-ecosystem-snapshots]
+    subgraph Backends["23 Compiler Backends (tests/backends/test_backend_*.py)"]
+        PY["Core & Frameworks (pure_python, numpy, jax, pytorch, tf, keras, mlx)"]
+        ARR["Array & Domain (dask, numba, cupy, sparse, awkward, dpnp, pyarrow)"]
+        GPU["Native & GPU (llvm_cpp, cuda, rocm, metal)"]
+        EDGE["Edge & Wire (webgpu, edge_wasm_simd, edge_webgl, edge_onnx, edge_stablehlo)"]
     end
 
-    ZZ -.->|Validates Float Equivalence| ZJ
-    ZZ -.->|Validates Float Equivalence| ZF
-    ZZ -.->|Validates Float Equivalence| ZP
-    ZZ -.->|Validates Float Equivalence| ZK
-    ZZ -.->|Validates Float Equivalence| ZT
-    ZZ -.->|Validates Float Equivalence| ZM
-    ZZ -.->|Validates Float Equivalence| ZPX
-    ZZ -.->|Data / Optim / Ckpt / Assert| ZG
-    ZZ -.->|Data / Optim / Ckpt / Assert| ZO
-    ZZ -.->|Data / Optim / Ckpt / Assert| ZOR
-    ZZ -.->|Data / Optim / Ckpt / Assert| ZC
-
-    ZJ --> COMP
-    ZF --> ZJ
-    ZP --> COMP
-    ZK --> COMP
-    ZT --> ZK
-    ZM --> COMP
-    ZPX --> ZJ
-    COMP --> IR
-    COMP --> SNAP
+    ZF & ZPX & ZJ & ZK & ZM & ZPT & ZTF --> EAGER & AOT
+    AOT --> PY & ARR & GPU & EDGE
 ```

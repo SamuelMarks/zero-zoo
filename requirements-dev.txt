@@ -1,0 +1,9 @@
+-r requirements-test.txt
+build
+hatch-requirements-txt
+hatchling
+interrogate
+mypy
+ruff
+tox
+tox-uv

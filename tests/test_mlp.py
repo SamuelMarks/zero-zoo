@@ -16,6 +16,8 @@ from zero_zoo._types import as_jax, ensure_eager_mode
 from zero_zoo.matrix_runner import check_equivalence
 from zero_zoo.mlp import (
     ZeroPaxMLP,
+    _build_jax_pure_mlp_module,
+    build_canonical_mlp_weights,
     get_flax_mlp,
     get_keras_mlp,
     get_native_flax_linen_mlp,
@@ -162,14 +164,32 @@ def test_pax_mlp() -> None:
     pax_native = get_native_pax_mlp()
     pax_zero = get_zero_pax_mlp()
     pax_lazy = ZeroPaxMLP()
+    initial_setup = pax_lazy.is_setup
+    assert initial_setup is False
 
     x = PaxTensor([1.0, 2.0, 3.0, 4.0, -1.0, 0.5, 2.0, -2.0], (4, 2))
     out_native = pax_native(x)
     out_zero = pax_zero(x)
     out_lazy = pax_lazy(x)
+    assert pax_zero.is_setup is True
 
     assert out_native.shape == (4, 2)
     assert out_zero.shape == (4, 2)
     assert out_lazy.shape == (4, 2)
     assert check_equivalence(out_native, out_zero)
     assert check_equivalence(out_native, out_lazy)
+
+    pure_mod = _build_jax_pure_mlp_module(build_canonical_mlp_weights())
+    assert pure_mod.forward_fn([], {}, ()).is_err()
+
+    init_j, fwd_j = get_zero_jax_mlp()
+    params_no_running = {
+        k: v
+        for k, v in init_j(as_jax(random.PRNGKey(0))).items()
+        if k not in ("bn_mean", "bn_var")
+    }
+    assert fwd_j(
+        params_no_running,
+        as_jax(jnp.ones((4, 2))),
+        is_training=False,
+    ).shape == (4, 2)

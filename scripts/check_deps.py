@@ -1,4 +1,4 @@
-"""Dependency isolation verifier for Zero Zoo source, tests, and requirements files."""
+"""Dependency isolation and unused-dependency verifier for Zero Zoo."""
 
 from __future__ import annotations
 
@@ -16,14 +16,24 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(
         "__future__",
         "ast",
         "collections",
+        "contextlib",
+        "ctypes",
+        "dataclasses",
+        "hashlib",
         "importlib",
         "inspect",
+        "json",
         "math",
         "os",
         "pathlib",
+        "platform",
         "re",
+        "shutil",
+        "struct",
+        "subprocess",
         "sys",
         "tempfile",
+        "types",
         "typing",
         "unittest",
         "pydantic",
@@ -90,6 +100,51 @@ PARITY_ALLOWED_IMPORTS: frozenset[str] = frozenset(
     }
 )
 
+BACKEND_TEST_ALLOWED_IMPORTS: frozenset[str] = frozenset(
+    {
+        "numpy",
+        "scipy",
+        "jax",
+        "flax",
+        "torch",
+        "tensorflow",
+        "keras",
+        "mlx",
+        "dask",
+        "numba",
+        "cupy",
+        "sparse",
+        "awkward",
+        "dpnp",
+        "pyarrow",
+        "onnx",
+        "onnxruntime",
+    }
+)
+
+BACKEND_OPTIONAL_REQUIREMENTS: frozenset[str] = frozenset(
+    {
+        "numpy",
+        "scipy",
+        "jax",
+        "jaxlib",
+        "torch",
+        "tensorflow",
+        "keras",
+        "mlx",
+        "dask",
+        "numba",
+        "cupy",
+        "cupy-cuda12x",
+        "sparse",
+        "awkward",
+        "dpnp",
+        "pyarrow",
+        "onnx",
+        "onnxruntime",
+    }
+)
+
 BANNED_REQUIREMENT_FILES: frozenset[str] = frozenset(
     {
         "requirements-numpy.txt",
@@ -97,30 +152,36 @@ BANNED_REQUIREMENT_FILES: frozenset[str] = frozenset(
     }
 )
 
+RUNTIME_PACKAGE_TO_IMPORT: dict[str, frozenset[str]] = {
+    "pydantic": frozenset({"pydantic"}),
+    "cdd": frozenset({"cdd"}),
+    "ml-switcheroo-ir": frozenset({"ml_switcheroo_ir"}),
+    "ml-switcheroo-compiler": frozenset({"ml_switcheroo_compiler"}),
+    "ml-ecosystem-snapshots": frozenset({"ml_ecosystem_snapshots"}),
+    "zero-jax": frozenset({"zero_jax"}),
+    "zero-flax": frozenset({"zero_flax"}),
+    "zero-pytorch": frozenset({"zero_torch", "zero_pytorch"}),
+    "zero-keras": frozenset({"zero_keras"}),
+    "zero-tensorflow": frozenset({"zero_tensorflow"}),
+    "zero-mlx": frozenset({"zero_mlx"}),
+    "zero-pax": frozenset({"zero_pax"}),
+    "zero-grain": frozenset({"zero_grain"}),
+    "zero-optax": frozenset({"zero_optax"}),
+    "zero-orbax": frozenset({"zero_orbax"}),
+    "zero-chex": frozenset({"zero_chex"}),
+}
+
 ALLOWED_REQUIREMENTS: frozenset[str] = frozenset(
-    {
-        "pydantic",
-        "cdd",
-        "ml-switcheroo-ir",
-        "ml-switcheroo-compiler",
-        "ml-ecosystem-snapshots",
-        "zero-jax",
-        "zero-flax",
-        "zero-pytorch",
-        "zero-keras",
-        "zero-tensorflow",
-        "zero-mlx",
-        "zero-pax",
-        "zero-grain",
-        "zero-optax",
-        "zero-orbax",
-        "zero-chex",
+    set(RUNTIME_PACKAGE_TO_IMPORT.keys())
+    | {
         "pytest",
         "pytest-cov",
         "mypy",
         "ruff",
         "interrogate",
         "build",
+        "hatchling",
+        "hatch-requirements-txt",
         "tox",
         "tox-uv",
     }
@@ -152,6 +213,24 @@ def is_parity_test_file(file_path: Path) -> bool:
     )
 
 
+def is_backend_test_file(file_path: Path) -> bool:
+    """Return whether `file_path` is a dedicated compiler backend test module.
+
+    Backend test modules reside under `tests/backends/` and are permitted to
+    import their target backend runtimes (`BACKEND_TEST_ALLOWED_IMPORTS`).
+
+    Args:
+        file_path: Path to the Python file being inspected.
+
+    Returns:
+        `True` if `file_path` is inside `tests/backends/`; `False` otherwise.
+    """
+    parts = file_path.parts
+    if "tests" not in parts or "zero_zoo" in parts or "scripts" in parts:
+        return False
+    return "backends" in parts
+
+
 def _extract_dynamic_import_target(node: ast.Call) -> str | None:
     """Extract the top-level package name from `__import__` or `import_module` calls.
 
@@ -176,6 +255,35 @@ def _extract_dynamic_import_target(node: ast.Call) -> str | None:
     return None
 
 
+def collect_top_level_imports(targets: Sequence[str]) -> set[str]:
+    """Collect all top-level imported module names across `targets`.
+
+    Args:
+        targets: Sequence of file or directory path strings to scan.
+
+    Returns:
+        Set of top-level imported package names discovered in ASTs.
+    """
+    imported: set[str] = set()
+    for py_file in collect_python_files(targets):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name.split(".")[0])
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.level == 0
+                and node.module is not None
+            ):
+                imported.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Call):
+                dyn_pkg = _extract_dynamic_import_target(node)
+                if dyn_pkg is not None:
+                    imported.add(dyn_pkg)
+    return imported
+
+
 def check_python_imports(file_path: Path) -> list[str]:
     """Verify that a Python file only imports approved stdlib and ecosystem modules.
 
@@ -193,9 +301,13 @@ def check_python_imports(file_path: Path) -> list[str]:
     tree = ast.parse(source, filename=str(file_path))
     errors: list[str] = []
     allowed = (
-        ALLOWED_IMPORTS | PARITY_ALLOWED_IMPORTS
-        if is_parity_test_file(file_path)
-        else ALLOWED_IMPORTS
+        ALLOWED_IMPORTS | BACKEND_TEST_ALLOWED_IMPORTS
+        if is_backend_test_file(file_path)
+        else (
+            ALLOWED_IMPORTS | PARITY_ALLOWED_IMPORTS
+            if is_parity_test_file(file_path)
+            else ALLOWED_IMPORTS
+        )
     )
 
     for node in ast.walk(tree):
@@ -240,6 +352,51 @@ def check_requirements_file(req_path: Path) -> list[str]:
         errors.append(f"{req_path}:1: Banned requirements manifest '{req_path.name}'.")
         return errors
 
+    allowed_reqs = (
+        ALLOWED_REQUIREMENTS | BACKEND_OPTIONAL_REQUIREMENTS
+        if req_path.name.startswith("requirements-backend-")
+        else ALLOWED_REQUIREMENTS
+    )
+    for lineno, raw_line in enumerate(
+        req_path.read_text(encoding="utf-8").splitlines(),
+        start=1,
+    ):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(("-r ", "--requirement ")):
+            included_name = Path(line.split(maxsplit=1)[1].strip()).name
+            if included_name in BANNED_REQUIREMENT_FILES:
+                errors.append(
+                    f"{req_path}:{lineno}: Banned requirements manifest "
+                    f"'{included_name}'."
+                )
+            continue
+        pkg_name = re.split(r"[^A-Za-z0-9_.-]+", line)[0]
+        if pkg_name not in allowed_reqs:
+            errors.append(f"{req_path}:{lineno}: Disallowed requirement '{pkg_name}'.")
+    return errors
+
+
+def check_used_runtime_requirements(
+    req_path: Path = Path("requirements.txt"),
+    src_targets: Sequence[str] = ("src/zero_zoo",),
+) -> list[str]:
+    """Verify every runtime package declared in `req_path` is imported by `src_targets`.
+
+    Enforces the "Only depend if you use them" rule on runtime dependencies.
+
+    Args:
+        req_path: Path to the runtime `requirements.txt` manifest.
+        src_targets: Runtime source directories whose imports justify dependencies.
+
+    Returns:
+        List of unused runtime dependency violation strings.
+    """
+    if not req_path.is_file():
+        return []
+    used_imports = collect_top_level_imports(src_targets)
+    errors: list[str] = []
     for lineno, raw_line in enumerate(
         req_path.read_text(encoding="utf-8").splitlines(),
         start=1,
@@ -248,8 +405,11 @@ def check_requirements_file(req_path: Path) -> list[str]:
         if not line or line.startswith("#"):
             continue
         pkg_name = re.split(r"[^A-Za-z0-9_.-]+", line)[0]
-        if pkg_name not in ALLOWED_REQUIREMENTS:
-            errors.append(f"{req_path}:{lineno}: Disallowed requirement '{pkg_name}'.")
+        expected_modules = RUNTIME_PACKAGE_TO_IMPORT.get(pkg_name)
+        if expected_modules is not None and not (expected_modules & used_imports):
+            errors.append(
+                f"{req_path}:{lineno}: Unused runtime requirement '{pkg_name}'."
+            )
     return errors
 
 
@@ -270,6 +430,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if argv is None:
         for req_file in sorted(Path(".").glob("requirements*.txt")):
             errors.extend(check_requirements_file(req_file))
+        errors.extend(check_used_runtime_requirements())
 
     for err in errors:
         print(err)

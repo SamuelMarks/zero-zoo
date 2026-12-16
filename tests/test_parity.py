@@ -96,8 +96,8 @@ def test_mlp_and_cnn_reference_parity() -> None:
     ref_in = np.array(
         [[1.0, 2.0], [3.0, 4.0], [-1.0, 0.5], [2.0, -2.0]], dtype=np.float64
     )
-    ref_w1 = np.full((2, 4), 0.5, dtype=np.float64)
-    ref_w2 = np.full((4, 2), 0.5, dtype=np.float64)
+    ref_w1: npt.NDArray[np.float64] = np.full((2, 4), 0.5, dtype=np.float64)
+    ref_w2: npt.NDArray[np.float64] = np.full((4, 2), 0.5, dtype=np.float64)
     ref_tf_out = np.matmul(np.maximum(np.matmul(ref_in, ref_w1), 0.0), ref_w2)
 
     tf_mlp = get_zero_tensorflow_mlp()

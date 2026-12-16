@@ -5,74 +5,77 @@
 [![Test Coverage](https://img.shields.io/badge/test_coverage-100%25-brightgreen.svg)](#)
 [![Doc Coverage](https://img.shields.io/badge/doc_coverage-100%25-brightgreen.svg)](#)
 
-Welcome to **zero-zoo**, the central verification and testing hub for the Abstract ML Compiler ecosystem. 
+Welcome to **zero-zoo**, the end-to-end verification and compilation proving ground for the Abstract ML Compiler ecosystem (`v0.0.3`).
 
-As the name implies, this repository houses a **zoo of models** to rigorously verify our custom ML toolchain. We guarantee that our frontend API shells produce mathematically identical outcomes compared to their native counterparts by running them side-by-side.
+`zero-zoo` proves three guarantees across a standardized zoo of neural architectures and training pipelines:
+0. **Dual-Mode Frontend Routing:** Both **Eager** and **Ahead-of-Time (AoT)** execution across all **7 `zero-*` ML framework frontends** (`zero-flax` [NNX & Linen], `zero-pax`, `zero-jax`, `zero-keras`, `zero-mlx`, `zero-pytorch`, `zero-tensorflow`) route directly through [`ml-switcheroo-compiler`](https://github.com/SamuelMarks/ml-switcheroo-compiler) (`v0.0.5`) into [`ml-switcheroo-ir`](https://github.com/SamuelMarks/ml-switcheroo-ir) (`v0.0.10`).
+1. **Verified IR Semantics:** Every generated `ml-switcheroo-ir` graph is algebraically proven (`ProvenGraph[AcyclicAndSchemaPhase]` in Eager mode; `ProvenGraph[FullyVerifiedPhase]` with `hallucination_score == 0.0` in AoT and `grad_proven` reverse-mode AD), checked against per-architecture `IrSemanticContract` invariants and lossless JSON round-trips, and verified for 8-dialect float equivalence.
+2. **23-Backend Lowering & Per-Backend Suites:** Verified `ProvenGraph[FullyVerifiedPhase]` workloads lower across all **23 supported `ml-switcheroo-compiler` backends**, backed by **23 dedicated per-backend test suites** in `tests/backends/test_backend_*.py` (skipping cleanly without simulators/emulators when target hardware is absent and concatenating coverage shards in CI).
 
-## 🦁 The Model Zoo & Dialects
+## 🦁 The Model Zoo & 8 Frontend Dialects
 
-To guarantee **float-for-float mathematical equivalence**, we maintain standardized, canonical implementations of several key architectures (MLPs, CNNs, NanoGPT, Gemma, Qwen).
+Standardized canonical implementations with shared `FrozenTensorArchive` weights are verified in both Eager and AoT modes:
+- **MLP (`mlp.py`)** — 2-layer `Linear -> BatchNorm -> ReLU -> Linear` across all 8 dialects
+- **CNN (`cnn.py`)** — Spatial `Conv2D (3x3 SAME) -> BatchNorm -> ReLU -> Flatten -> Linear` with exact `NCHW`/`OIHW`/`OHWI` $\leftrightarrow$ `NHWC`/`HWIO` parity across all 8 dialects
+- **NanoGPT (`nanogpt.py`)** — Token embeddings, 2-head self-attention, residual `LayerNorm`, and LM head across all 8 dialects
+- **Gemma 4 (`gemma.py`)** — `RMSNorm`, per-head `RoPE`, Grouped-Query Attention (GQA), `GeGLU`, and `zero-orbax` checkpointing across all 8 dialects
+- **Qwen 3 (`qwen.py`)** — `RMSNorm`, per-head `QK-Norm`, configurable-`rope_theta` `RoPE`, GQA, `SwiGLU`, and `zero-orbax` checkpointing across all 8 dialects
+- **MNIST & Golden Seed Training (`mnist.py`, `golden_seed.py`)** — Multi-step `grad_proven` reverse-mode AD training across all 7 `zero-*` frontends (Eager & AoT) using `zero-grain`, `zero-optax`, `zero-orbax`, and `zero-chex`
 
-Crucially, each model in the zoo is implemented across all of these native **dialects**:
-- **Flax NNX**
-- **Flax Linen**
-- **Pax**
-- **JAX**
-- **PyTorch**
-- **TensorFlow**
-- **Keras**
+All 8 frontend dialects:
+- **Flax NNX** (`zero_flax.nnx.Module`)
+- **Flax Linen** (`zero_flax.linen.Module`)
+- **Pax / Praxis** (`zero_pax.praxis.base.BasePraxisLayer`)
+- **JAX** (`zero_jax` functional PyTrees)
+- **Keras** (`zero_keras.Layer` / `Sequential`)
+- **MLX** (`zero_mlx.nn.Module`)
+- **PyTorch** (`zero_torch.nn.Module`)
+- **TensorFlow** (`zero_tensorflow.Module`)
 
-## 🧩 API-Compatible Implementations
+## 🎯 All 23 Compiler Backend Suites (`tests/backends/`)
 
-The native dialect implementations are run alongside our new API-compatible ecosystem shells. If a model compiles and runs in a `zero-*` framework, it behaves *exactly* as it would natively. 
+Each `ml-switcheroo-compiler` target has a dedicated lowering and AOT parity suite under `tests/backends/`:
 
-The models are tested against their respective `zero-*` counterparts:
-- [`zero-flax`](https://github.com/SamuelMarks/zero-flax)
-- [`zero-jax`](https://github.com/SamuelMarks/zero-jax)
-- [`zero-keras`](https://github.com/SamuelMarks/zero-keras)
-- [`zero-mlx`](https://github.com/SamuelMarks/zero-mlx)
-- [`zero-pax`](https://github.com/SamuelMarks/zero-pax)
-- [`zero-pytorch`](https://github.com/SamuelMarks/zero-pytorch)
-- [`zero-tensorflow`](https://github.com/SamuelMarks/zero-tensorflow)
+| Category | Backends (`tests/backends/test_backend_<name>.py`) |
+| :--- | :--- |
+| **Core & Framework** | `pure_python`, `numpy`, `jax`, `pytorch`, `tensorflow`, `keras`, `mlx` |
+| **Array & Domain** | `dask`, `numba`, `cupy`, `sparse`, `awkward`, `dpnp`, `pyarrow_compute` |
+| **Native & GPU Kernels** | `llvm_cpp`, `cuda`, `rocm`, `metal` |
+| **Edge, Browser & Wire** | `webgpu`, `edge_wasm_simd`, `edge_webgl`, `edge_onnx`, `edge_stablehlo` |
 
-## ⚙️ The Compiler & Internal Backends
+## 🧩 Ecosystem Shells
 
-All of the `zero-*` frontends trace operations down to a single, unified compiler backend:
-**[`ml-switcheroo-compiler`](https://github.com/SamuelMarks/ml-switcheroo-compiler)**
+**Model Frontend Shells:**
+[`zero-flax`](https://github.com/SamuelMarks/zero-flax) · [`zero-jax`](https://github.com/SamuelMarks/zero-jax) · [`zero-keras`](https://github.com/SamuelMarks/zero-keras) · [`zero-mlx`](https://github.com/SamuelMarks/zero-mlx) · [`zero-pax`](https://github.com/SamuelMarks/zero-pax) · [`zero-pytorch`](https://github.com/SamuelMarks/zero-pytorch) · [`zero-tensorflow`](https://github.com/SamuelMarks/zero-tensorflow)
 
-The `ml-switcheroo-compiler` does the heavy lifting (automatic differentiation, shape inference, optimizations). Once the intermediate representation (IR) is built, `zero-zoo` evaluates models across the `zero-*` and pure-Python backends without requiring third-party numerical dependencies (`numpy` is permitted solely in `tests/test_parity.py` for reference parity checks):
-- `zero_jax`
-- `zero_flax`
-- `zero_torch`
-- `zero_keras`
-- `zero_tensorflow`
-- `zero_mlx`
-- `zero_pax`
-- `pure_python`
+**Data, Optimization, Checkpointing & Assertion Shells:**
+[`zero-grain`](https://github.com/SamuelMarks/zero-grain) · [`zero-optax`](https://github.com/SamuelMarks/zero-optax) · [`zero-orbax`](https://github.com/SamuelMarks/zero-orbax) · [`zero-chex`](https://github.com/SamuelMarks/zero-chex)
 
-## ✨ Key Verification Features
-
-- **Matrix Runner (`matrix_runner.py`):** An equivalence checking harness that normalizes states and executions across differing framework paradigms.
-- **Golden Seed Testing (`golden_seed.py`):** Deterministic initialization and training loops (e.g., training for 10 steps) to assert `.allclose()` parity over time. This prevents chaotic divergence during backpropagation.
-- **Headless Browser CI (`headless_ci.py`):** End-to-end validation pipelines that execute the exported IR in headless browser environments.
-- **Deterministic Data Pipelines (`data_gen.py`, `data_loader.py`):** Ensures all models receive the exact same mock data inputs and batches.
-
-## 🚀 Usage & Testing
-
-To run the verification matrix locally:
+## 🚀 Usage & Quality Gates
 
 ```bash
-# Set up the development environment
+# Set up standalone development environment (pass --local-siblings for editable sibling repos)
 ./setup_dev_env.sh
 
-# Run the full test suite (pytest)
-pytest tests/
+# Formatting, AST typing/reflection lint, 100% docs, dependency isolation & strict mypy
+ruff format --check .
+ruff check .
+python3 scripts/lint_typing.py
+python3 scripts/check_docs.py
+python3 scripts/check_deps.py
+python3 scripts/check_compliance.py
+mypy --strict src/zero_zoo scripts tests
+interrogate -vv -f 100 -M -i src/zero_zoo scripts tests
 
-# Or run tox for matrix testing across different configurations
-tox
+# Full test suite enforcing 100% line, branch, and AST function coverage
+pytest
+python3 scripts/check_function_coverage.py coverage.json src/zero_zoo scripts tests
+
+# Run isolated per-backend environments via tox-uv
+tox -e backend-numpy,backend-jax,backend-pytorch,coverage-report
 ```
 
-For more detailed technical information, please refer to our [Architecture Documentation](ARCHITECTURE.md).
+For detailed architectural design, see [Architecture Documentation](ARCHITECTURE.md).
 
 ---
 
@@ -84,9 +87,3 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
 
 at your option.
-
-### Contribution
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
-dual licensed as above, without any additional terms or conditions.

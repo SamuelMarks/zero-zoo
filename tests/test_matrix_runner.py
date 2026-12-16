@@ -24,6 +24,15 @@ from zero_zoo._types import (
 from zero_zoo.matrix_runner import check_equivalence, simulate_stateful_run
 
 
+def _read_eager_mode() -> bool:
+    """Read `compiler_config.eager_mode` without cross-scope mypy narrowing.
+
+    Returns:
+        Current boolean `compiler_config.eager_mode` flag.
+    """
+    return bool(compiler_config.eager_mode)
+
+
 def test_to_jax_array_all_ecosystem_types() -> None:
     """Verify `to_jax_array`, `as_restored_jax`, and `EagerExecutionScope`."""
     jax_in = as_jax(jnp.ones((2, 2)))
@@ -31,14 +40,16 @@ def test_to_jax_array_all_ecosystem_types() -> None:
     torch_in = zero_torch.ones((2, 2))
     keras_backed = KerasTensor(shape=(2, 2), data=sw_in)
     keras_unbacked = KerasTensor(shape=(10, 10), data=None)
-    keras_none_shape = KerasTensor(shape=0, data=None)
+    keras_empty_1d = KerasTensor(shape=0, data=None)
+    keras_scalar = KerasTensor(shape=(), data=None)
 
     arr_jax = to_jax_array(jax_in)
     arr_torch = to_jax_array(torch_in)
     arr_sw = to_jax_array(sw_in)
     arr_keras_backed = to_jax_array(keras_backed)
     arr_keras_unbacked = to_jax_array(keras_unbacked)
-    arr_keras_scalar = to_jax_array(keras_none_shape)
+    arr_keras_empty_1d = to_jax_array(keras_empty_1d)
+    arr_keras_scalar = to_jax_array(keras_scalar)
     arr_tf = to_jax_array(ztf.ones((2, 2)))
     arr_mlx = to_jax_array(zmx.ones((2, 2)))
     arr_pax = to_jax_array(PaxTensor([1.0, 1.0, 1.0, 1.0], (2, 2)))
@@ -59,6 +70,7 @@ def test_to_jax_array_all_ecosystem_types() -> None:
         assert converted.shape == (2, 2)
 
     assert arr_keras_unbacked.shape == (10, 10)
+    assert arr_keras_empty_1d.shape == (0,)
     assert arr_keras_scalar.shape == ()
     assert to_jax_array(complex(1.0, 0.0)).shape == ()
 
@@ -76,14 +88,14 @@ def test_to_jax_array_all_ecosystem_types() -> None:
     os.environ["SWITCHEROO_EAGER_MODE"] = "1"
     with EagerExecutionScope(enabled=False) as active_flag:
         assert active_flag is False
-        assert compiler_config.eager_mode is False
-    assert compiler_config.eager_mode is True
+        assert _read_eager_mode() is False
+    assert _read_eager_mode() is True
     assert os.environ.get("SWITCHEROO_EAGER_MODE") == "1"
 
     os.environ.pop("SWITCHEROO_EAGER_MODE", None)
     with EagerExecutionScope(enabled=True) as active_flag_true:
         assert active_flag_true is True
-        assert compiler_config.eager_mode is True
+        assert _read_eager_mode() is True
     assert "SWITCHEROO_EAGER_MODE" not in os.environ
 
 

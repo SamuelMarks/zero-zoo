@@ -4,13 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zero-zoo"
-version = "0.1.0"
 description = "Standardized Model Zoo for cross-framework equivalence."
 readme = "README.md"
 authors = [{ name = "Samuel Marks" }]
 license = { text = "Apache-2.0 OR MIT" }
 requires-python = ">=3.10"
-dynamic = ["dependencies", "optional-dependencies"]
+dynamic = ["version", "dependencies", "optional-dependencies"]
+
+[tool.hatch.version]
+path = "src/zero_zoo/__init__.py"
+pattern = '^__version__(?:\s*:\s*str)?\s*=\s*"(?P<version>[^"]+)"$'
 
 [tool.hatch.metadata]
 allow-direct-references = true
@@ -22,13 +25,29 @@ packages = ["src/zero_zoo"]
 files = ["requirements.txt"]
 
 [tool.hatch.metadata.hooks.requirements_txt.optional-dependencies]
+dev = ["requirements-dev.txt", "requirements-test.txt"]
 test = ["requirements-test.txt"]
 jax = ["requirements-jax.txt"]
 flax = ["requirements-flax.txt"]
+pax = ["requirements-pax.txt"]
 keras = ["requirements-keras.txt"]
 pytorch = ["requirements-pytorch.txt"]
 mlx = ["requirements-mlx.txt"]
 tensorflow = ["requirements-tensorflow.txt"]
+backend-numpy = ["requirements-backend-numpy.txt"]
+backend-jax = ["requirements-backend-jax.txt"]
+backend-pytorch = ["requirements-backend-pytorch.txt"]
+backend-tensorflow = ["requirements-backend-tensorflow.txt"]
+backend-keras = ["requirements-backend-keras.txt"]
+backend-mlx = ["requirements-backend-mlx.txt"]
+backend-dask = ["requirements-backend-dask.txt"]
+backend-numba = ["requirements-backend-numba.txt"]
+backend-sparse = ["requirements-backend-sparse.txt"]
+backend-awkward = ["requirements-backend-awkward.txt"]
+backend-pyarrow = ["requirements-backend-pyarrow.txt"]
+backend-onnx = ["requirements-backend-onnx.txt"]
+backend-cupy = ["requirements-backend-cupy.txt"]
+backend-dpnp = ["requirements-backend-dpnp.txt"]
 
 [tool.ruff]
 line-length = 88
@@ -69,7 +88,7 @@ exclude_lines = [
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
-addopts = "--cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch --cov-report=term-missing --cov-fail-under=100"
+addopts = "--cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch --cov-report=json --cov-report=term-missing --cov-fail-under=100"
 testpaths = ["tests"]
 markers = [
     "torch: PyTorch dialect tests",
@@ -78,22 +97,36 @@ markers = [
     "mlx: MLX dialect tests",
     "pax: Pax / Praxis dialect tests",
     "parity: Cross-framework parity tests against reference computations",
+    "ir_sanity: Eager and AoT ml-switcheroo-ir verification tests",
+    "backend: Compiler backend lowering and AOT execution tests",
+    "hardware_gpu: Tests requiring physical CUDA, ROCm, or SYCL GPU hardware",
+    "apple_silicon: Tests requiring macOS Apple Silicon Metal or MLX runtime",
+    "edge_toolchain: Tests exercising external native/WASM/browser toolchains",
 ]
 
 [tool.mypy]
 python_version = "3.10"
+plugins = ["pydantic.mypy"]
 strict = true
 disallow_any_explicit = true
 disallow_any_generics = true
-warn_return_any = true
+disallow_subclassing_any = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+no_implicit_optional = true
+warn_redundant_casts = true
 warn_unused_ignores = true
+warn_no_return = true
+warn_return_any = true
+warn_unused_configs = true
+warn_unreachable = true
+strict_equality = true
 ignore_missing_imports = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 mypy_path = [
     "src",
-    "../ml-switcheroo-ir/src",
-    "../ml-switcheroo-compiler/src",
-    "../ml-ecosystem-snapshots/src",
-    "../cdd-python/src",
     "../zero-jax/src",
     "../zero-flax/src",
     "../zero-pytorch/src",
@@ -107,25 +140,56 @@ mypy_path = [
     "../zero-chex/src",
 ]
 
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+module = ["tests", "tests.*"]
+disallow_untyped_decorators = false
+
 [[tool.mypy.overrides]]
 module = [
     "numpy",
     "numpy.*",
-    "cdd.*",
+    "onnx",
+    "pytest",
+]
+ignore_missing_imports = true
+follow_imports = "skip"
+disable_error_code = ["import-untyped"]
+
+[[tool.mypy.overrides]]
+module = [
+    "ml_switcheroo_ir",
     "ml_switcheroo_ir.*",
+    "ml_switcheroo_compiler",
     "ml_switcheroo_compiler.*",
-    "ml_ecosystem_snapshots.*",
+    "zero_jax",
     "zero_jax.*",
+    "zero_flax",
     "zero_flax.*",
+    "zero_torch",
     "zero_torch.*",
+    "zero_keras",
     "zero_keras.*",
+    "zero_tensorflow",
     "zero_tensorflow.*",
+    "zero_mlx",
     "zero_mlx.*",
+    "zero_pax",
     "zero_pax.*",
+    "zero_grain",
     "zero_grain.*",
+    "zero_optax",
     "zero_optax.*",
+    "zero_orbax",
     "zero_orbax.*",
+    "zero_chex",
     "zero_chex.*",
 ]
 follow_imports = "silent"
 ignore_missing_imports = true
+disallow_any_explicit = false
+disallow_any_decorated = false
