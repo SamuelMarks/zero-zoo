@@ -1,6 +1,6 @@
 # `zero-zoo` Architecture: End-to-End Frontend $\to$ IR $\to$ 23-Backend Proving Ground
 
-**Repository Context:** This document details the dual-mode compilation bridge, algebraic typing spine, IR semantic contracts, 23-backend lowering suites, and multi-OS coverage concatenation pipeline in `zero-zoo` (`v0.0.3`).
+**Repository Context:** This document details the Tier-0 shared type foundation, dual-mode compilation bridge, IR semantic contracts, 10-step Golden-Seed training equivalence harness, 23-backend lowering suites, 17-repository zero-JSON/zero-YAML DAG certification, and multi-OS coverage concatenation pipeline in `zero-zoo` (`v0.2.0`).
 
 ---
 
@@ -42,7 +42,7 @@
 
 ## 4. Isolation, Packaging & Multi-OS Concatenated Coverage CI
 
-- **Strict Import Isolation (`scripts/check_deps.py`):** `src/zero_zoo/` depends solely on `ml-switcheroo-ir` (`v0.0.10`), `ml-switcheroo-compiler` (`v0.0.5`), and the 11 `zero-*` packages (`requirements.txt`). Optional third-party backend runtimes live in `requirements-backend-*.txt` and may only be imported inside `tests/backends/` (plus `numpy` in `tests/test_parity.py`).
+- **Strict Import Isolation (`scripts/check_deps.py`):** `src/zero_zoo/` depends solely on `ml-switcheroo-types` (`v0.0.2`), `ml-switcheroo-ir` (`v0.0.12`), `ml-switcheroo-compiler` (`v0.0.7`), and the 11 `zero-*` packages (`requirements.txt`). `ml-ecosystem-snapshots` (`v0.0.11`) and `ml-switcheroo` (`v0.0.7`) are pinned in `requirements-test.txt` for snapshot compliance and cross-ecosystem Tier-0 identity certification. Optional third-party backend runtimes live in `requirements-backend-*.txt` and may only be imported inside `tests/backends/` (plus `numpy` in `tests/test_parity.py`).
 - **Zero Simulators / Concatenated CI (`.github/workflows/ci.yml` & `tox.ini`):** Linux (`lint-and-core`, `backend-matrix-linux`) and Apple Silicon (`backend-matrix-macos-arm64`) jobs emit `.coverage.*` shards combined in `coverage-gate` (`coverage combine` + `--fail-under=100` + `scripts/check_function_coverage.py`).
 
 ```mermaid

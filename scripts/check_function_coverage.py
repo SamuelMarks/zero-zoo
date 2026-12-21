@@ -1,9 +1,11 @@
-"""AST-versus-`coverage.json` validator enforcing 100% function execution coverage."""
+"""AST-versus-coverage validator enforcing 100% function execution coverage."""
 
 from __future__ import annotations
 
 import ast
+import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from scripts import collect_python_files
 
 
 class FileCoveragePayload(BaseModel):
-    """Validated per-file execution record parsed from `coverage.json`.
+    """Validated per-file execution record parsed from coverage JSON output.
 
     Attributes:
         executed_lines: Line numbers executed during the test suite run.
@@ -28,7 +30,7 @@ class FileCoveragePayload(BaseModel):
 
 
 class CoverageReportPayload(BaseModel):
-    """Validated top-level `coverage.json` structure.
+    """Validated top-level coverage JSON report structure.
 
     Attributes:
         files: Mapping from file paths to `FileCoveragePayload` records.
@@ -107,25 +109,77 @@ def _executable_body_lines(
     return lines
 
 
+def _load_coverage_payload(
+    cov_json_path: Path | None,
+) -> tuple[CoverageReportPayload | None, list[str]]:
+    """Load `CoverageReportPayload` from `cov_json_path` or active `.coverage` data.
+
+    Exports `.coverage` into an ephemeral temporary directory outside the repository
+    when `cov_json_path` is `None`, ensuring zero `.json` artifacts remain in the
+    working tree.
+
+    Args:
+        cov_json_path: Optional explicit path to a pre-exported coverage JSON file.
+
+    Returns:
+        Pair `(payload, errors)` where `errors` is non-empty on failure.
+    """
+    if cov_json_path is not None:
+        if not cov_json_path.is_file():
+            return None, [f"{cov_json_path}: coverage JSON file does not exist."]
+        return (
+            CoverageReportPayload.model_validate_json(
+                cov_json_path.read_text(encoding="utf-8")
+            ),
+            [],
+        )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_json = Path(tmpdir) / "ephemeral_cov.json"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "coverage",
+                "json",
+                "--fail-under=0",
+                "-o",
+                str(tmp_json),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None, [
+                f".coverage: failed to export coverage data ({proc.stderr.strip()})."
+            ]
+        return (
+            CoverageReportPayload.model_validate_json(
+                tmp_json.read_text(encoding="utf-8")
+            ),
+            [],
+        )
+
+
 def check_function_coverage(
-    cov_json_path: Path = Path("coverage.json"),
+    cov_json_path: Path | None = None,
     target_dirs: Sequence[str] = ("src/zero_zoo", "scripts", "tests"),
 ) -> list[str]:
     """Verify every executable function in `target_dirs` has executed body lines.
 
     Args:
-        cov_json_path: Path to the `coverage.json` file produced by `pytest --cov`.
+        cov_json_path: Optional path to a pre-exported coverage JSON file, or `None`
+            to export ephemerally from `.coverage`.
         target_dirs: Directories or Python files to audit for 100% function coverage.
 
     Returns:
         Violation messages for any unexecuted functions or missing report.
     """
-    if not cov_json_path.is_file():
-        return [f"{cov_json_path}: coverage JSON file does not exist."]
+    payload, load_errors = _load_coverage_payload(cov_json_path)
+    if payload is None:
+        return load_errors
 
-    payload = CoverageReportPayload.model_validate_json(
-        cov_json_path.read_text(encoding="utf-8")
-    )
     normalized_files: dict[str, FileCoveragePayload] = {
         Path(k).as_posix(): v for k, v in payload.files.items()
     }
@@ -160,7 +214,7 @@ def check_function_coverage(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point validating 100% AST function coverage against `coverage.json`.
+    """CLI entry point validating 100% AST function coverage against coverage data.
 
     Args:
         argv: Optional command-line arguments `[cov_json_path, *target_dirs]`.
@@ -169,7 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         Exit code (`0` when 100% of functions are covered, `1` otherwise).
     """
     args = list(argv) if argv is not None else []
-    cov_json = Path(args[0]) if len(args) >= 1 else Path("coverage.json")
+    cov_json: Path | None = Path(args[0]) if len(args) >= 1 else None
     targets: Sequence[str] = (
         tuple(args[1:]) if len(args) > 1 else ("src/zero_zoo", "scripts", "tests")
     )

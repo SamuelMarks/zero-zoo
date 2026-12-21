@@ -52,7 +52,7 @@ jobs:
         COVERAGE_FILE: .coverage.core
       run: |
         pytest
-        python3 scripts/check_function_coverage.py coverage.json src/zero_zoo scripts tests
+        python3 scripts/check_function_coverage.py
         pytest tests -m torch --no-cov
         pytest tests -m tf --no-cov
         pytest tests -m jax --no-cov
@@ -212,9 +212,8 @@ jobs:
     - name: Concatenate Coverage & Enforce 100% Line, Branch & Function Gate
       run: |
         python3 -m coverage combine .coverage.*
-        python3 -m coverage json -o coverage.json
         python3 -m coverage report --show-missing --fail-under=100
-        python3 scripts/check_function_coverage.py coverage.json src/zero_zoo scripts tests
+        python3 scripts/check_function_coverage.py
 
   release:
     needs: [lint-and-core, backend-matrix-linux, backend-matrix-macos-arm64, coverage-gate]

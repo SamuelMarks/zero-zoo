@@ -88,7 +88,7 @@ exclude_lines = [
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
-addopts = "--cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch --cov-report=json --cov-report=term-missing --cov-fail-under=100"
+addopts = "--cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch --cov-report=term-missing --cov-fail-under=100"
 testpaths = ["tests"]
 markers = [
     "torch: PyTorch dialect tests",
@@ -127,6 +127,11 @@ ignore_missing_imports = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 mypy_path = [
     "src",
+    "../ml-switcheroo-types/src",
+    "../ml-ecosystem-snapshots/src",
+    "../ml-switcheroo-ir/src",
+    "../ml-switcheroo-compiler/src",
+    "../ml-switcheroo/src",
     "../zero-jax/src",
     "../zero-flax/src",
     "../zero-pytorch/src",
@@ -162,10 +167,16 @@ disable_error_code = ["import-untyped"]
 
 [[tool.mypy.overrides]]
 module = [
+    "ml_switcheroo_types",
+    "ml_switcheroo_types.*",
+    "ml_ecosystem_snapshots",
+    "ml_ecosystem_snapshots.*",
     "ml_switcheroo_ir",
     "ml_switcheroo_ir.*",
     "ml_switcheroo_compiler",
     "ml_switcheroo_compiler.*",
+    "ml_switcheroo",
+    "ml_switcheroo.*",
     "zero_jax",
     "zero_jax.*",
     "zero_flax",

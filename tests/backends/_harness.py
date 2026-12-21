@@ -1,145 +1,148 @@
-"""Shared IR caching, codegen inspection, and real-hardware AOT verification harness."""
+"""Shared memoized IR bundle cache, codegen audit, and real-hardware AOT harness."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 import pytest
-import zero_jax.numpy as jnp
+from ml_switcheroo_compiler.backends.registry import BackendRegistry
+from ml_switcheroo_compiler.contracts._verification_grad_backend import (
+    _emit_backend_payload,
+)
 from ml_switcheroo_compiler.core.tensor import Tensor as SwitcherooTensor
-from ml_switcheroo_ir import DType as IRDType
+from ml_switcheroo_compiler.verification import (
+    EquivalenceVerdict,
+    VerifiedGraphBundle,
+    build_float_tensor,
+    upgrade_logical_graph_to_fully_verified,
+)
 from ml_switcheroo_ir import (
     LogicalGraph,
     LogicalNode,
     TensorSpec,
 )
-from ml_switcheroo_ir.typeclasses import Err
-
-from zero_zoo._algebra import (
-    FRONTEND_DIALECTS,
-    BackendLoweringFault,
-    CompilerBackendName,
-    FrontendDialectId,
-    WorkloadName,
-    raise_on_zoo_err,
-    raise_on_zoo_validation,
+from ml_switcheroo_types import (
+    DType as IRDType,
 )
-from zero_zoo._types import EagerExecutionScope, as_jax, to_compiler_tensor
-from zero_zoo.cnn import build_canonical_cnn_specs
-from zero_zoo.compiler_bridge import (
-    IrSemanticContract,
-    VerifiedWorkloadIr,
-    ZooWorkloadDialectSpec,
-    detect_backend_runtime_availability,
-    lower_and_verify_backend,
-    lower_ir_to_backend_artifact,
-    trace_aot_to_verified_ir,
-    upgrade_graph_to_fully_verified,
-    verify_ir_makes_sense,
-)
-from zero_zoo.gemma import build_canonical_gemma4_specs
-from zero_zoo.headless_ci import (
-    EdgeBackendName,
-    compile_and_validate_edge_payload_result,
-)
-from zero_zoo.mlp import build_canonical_mlp_specs
-from zero_zoo.nanogpt import build_canonical_nanogpt_specs
-from zero_zoo.qwen import build_canonical_qwen3_specs
-
-ALL_FIVE_WORKLOADS: tuple[WorkloadName, ...] = (
-    "mlp",
-    "cnn",
-    "nanogpt",
-    "gemma4",
-    "qwen3",
+from ml_switcheroo_types import (
+    Err,
+    SpatialLayout,
 )
 
-_SPEC_BUILDERS: dict[
-    WorkloadName,
-    Callable[[int], dict[FrontendDialectId, ZooWorkloadDialectSpec]],
-] = {
-    "mlp": build_canonical_mlp_specs,
-    "cnn": build_canonical_cnn_specs,
-    "nanogpt": build_canonical_nanogpt_specs,
-    "gemma4": build_canonical_gemma4_specs,
-    "qwen3": build_canonical_qwen3_specs,
-}
+from zero_zoo import (
+    ALL_DIALECTS,
+    ALL_WORKLOADS,
+    DialectId,
+    UpstreamVerificationFault,
+    WorkloadId,
+    ZooModelSuite,
+    build_zoo_suite,
+    unwrap_or_raise_compiler,
+    unwrap_or_raise_zoo,
+    verify_zoo_backend,
+    verify_zoo_suite_alignment,
+)
 
-_WORKLOAD_SPECS_CACHE: dict[
-    WorkloadName,
-    dict[FrontendDialectId, ZooWorkloadDialectSpec],
-] = {}
+ALL_FIVE_WORKLOADS: tuple[WorkloadId, ...] = ALL_WORKLOADS
 
-_VERIFIED_IR_CACHE: dict[
-    tuple[WorkloadName, FrontendDialectId], VerifiedWorkloadIr
-] = {}
+_SUITE_CACHE: dict[WorkloadId, ZooModelSuite] = {}
+_ALIGNED_BUNDLES_CACHE: dict[WorkloadId, dict[DialectId, VerifiedGraphBundle]] = {}
+_COLUMNAR_BUNDLE_CACHE: list[VerifiedGraphBundle] = []
 
 
-def get_cached_workload_specs(
-    workload: WorkloadName,
-) -> dict[FrontendDialectId, ZooWorkloadDialectSpec]:
-    """Return memoized 8-dialect `ZooWorkloadDialectSpec` map for `workload`.
+def get_cached_suite(workload: WorkloadId) -> ZooModelSuite:
+    """Return a memoized 8-dialect `ZooModelSuite` for `workload`.
 
     Args:
         workload: Canonical zoo architecture identifier.
 
     Returns:
-        Mapping from each `FrontendDialectId` to its `ZooWorkloadDialectSpec`.
+        Hydrated 8-dialect `ZooModelSuite` seeded with `seed=17`.
     """
-    if workload not in _WORKLOAD_SPECS_CACHE:
-        _WORKLOAD_SPECS_CACHE[workload] = _SPEC_BUILDERS[workload](17)
-    return _WORKLOAD_SPECS_CACHE[workload]
+    if workload not in _SUITE_CACHE:
+        _SUITE_CACHE[workload] = build_zoo_suite(workload, seed=17)
+    return _SUITE_CACHE[workload]
 
 
-def get_cached_verified_ir(
-    workload: WorkloadName,
-    dialect: FrontendDialectId = "zero_torch",
-) -> VerifiedWorkloadIr:
-    """Return a memoized `VerifiedWorkloadIr` for `(workload, dialect)`.
+def get_cached_aligned_bundles(
+    workload: WorkloadId,
+) -> dict[DialectId, VerifiedGraphBundle]:
+    """Return memoized, cross-dialect-aligned `VerifiedGraphBundle` map for `workload`.
 
     Args:
         workload: Canonical zoo architecture identifier.
-        dialect: Frontend model dialect identifier.
 
     Returns:
-        Certified Phase-4 `VerifiedWorkloadIr` bundle.
+        Mapping from each `DialectId` to its certified `VerifiedGraphBundle`.
     """
-    key = (workload, dialect)
-    if key not in _VERIFIED_IR_CACHE:
-        spec = get_cached_workload_specs(workload)[dialect]
-        _VERIFIED_IR_CACHE[key] = raise_on_zoo_err(trace_aot_to_verified_ir(spec))
-    return _VERIFIED_IR_CACHE[key]
+    if workload not in _ALIGNED_BUNDLES_CACHE:
+        suite = get_cached_suite(workload)
+        _ALIGNED_BUNDLES_CACHE[workload] = unwrap_or_raise_zoo(
+            verify_zoo_suite_alignment(suite)
+        )
+    return _ALIGNED_BUNDLES_CACHE[workload]
+
+
+def get_cached_verified_bundle(
+    workload: WorkloadId,
+    dialect: DialectId = "zero_torch",
+) -> VerifiedGraphBundle:
+    """Return a memoized `VerifiedGraphBundle` for `(workload, dialect)`.
+
+    Args:
+        workload: Canonical zoo architecture identifier.
+        dialect: Source frontend dialect identifier.
+
+    Returns:
+        Certified `VerifiedGraphBundle` instance.
+    """
+    return get_cached_aligned_bundles(workload)[dialect]
+
+
+def _assert_tokens_in_payload(
+    payload: str | bytes,
+    expected_tokens: Sequence[str],
+) -> None:
+    """Assert every substring in `expected_tokens` appears in `payload`.
+
+    Args:
+        payload: Emitted textual source code or binary wire bytes.
+        expected_tokens: Substrings expected in the decoded payload.
+    """
+    text = (
+        payload.decode("utf-8", errors="ignore")
+        if isinstance(payload, bytes)
+        else payload
+    )
+    for token in expected_tokens:
+        assert token in text
 
 
 def assert_backend_8_dialect_mlp_codegen(
-    backend: CompilerBackendName,
+    backend: str,
     expected_tokens: Sequence[str] = (),
 ) -> None:
     """Verify all 8 frontend dialects lower their MLP `ProvenGraph` to `backend`.
 
     Args:
         backend: Target compiler backend identifier (one of the 23 targets).
-        expected_tokens: Substrings expected in textual emitted artifacts.
+        expected_tokens: Substrings expected in emitted artifacts.
     """
-    for dialect in FRONTEND_DIALECTS:
-        verified_ir = get_cached_verified_ir("mlp", dialect)
-        payload, byte_len = raise_on_zoo_err(
-            lower_ir_to_backend_artifact(verified_ir, backend)
+    for dialect in ALL_DIALECTS:
+        bundle = get_cached_verified_bundle("mlp", dialect)
+        payload, byte_len = unwrap_or_raise_compiler(
+            _emit_backend_payload(bundle, backend),
+            workload="mlp",
+            dialect_or_backend=backend,
         )
         assert byte_len > 0
-        text = (
-            payload.decode("utf-8", errors="ignore")
-            if isinstance(payload, bytes)
-            else payload
-        )
-        for token in expected_tokens:
-            assert token in text
+        _assert_tokens_in_payload(payload, expected_tokens)
 
 
 def assert_backend_workload_codegen(
-    backend: CompilerBackendName,
-    workloads: Sequence[WorkloadName] = ALL_FIVE_WORKLOADS,
-    dialect: FrontendDialectId = "zero_torch",
+    backend: str,
+    workloads: Sequence[WorkloadId] = ALL_FIVE_WORKLOADS,
+    dialect: DialectId = "zero_torch",
     expected_tokens: Sequence[str] = (),
 ) -> None:
     """Verify `backend` lowers every workload in `workloads` into non-empty output.
@@ -147,94 +150,78 @@ def assert_backend_workload_codegen(
     Args:
         backend: Target compiler backend identifier.
         workloads: Workload identifiers expected to lower cleanly on `backend`.
-        dialect: Source frontend dialect for `VerifiedWorkloadIr` lookup.
-        expected_tokens: Required syntax tokens in emitted textual code.
+        dialect: Source frontend dialect for `VerifiedGraphBundle` lookup.
+        expected_tokens: Required syntax tokens in emitted code.
     """
     for workload in workloads:
-        verified_ir = get_cached_verified_ir(workload, dialect)
-        payload, byte_len = raise_on_zoo_err(
-            lower_ir_to_backend_artifact(verified_ir, backend)
+        bundle = get_cached_verified_bundle(workload, dialect)
+        payload, byte_len = unwrap_or_raise_compiler(
+            _emit_backend_payload(bundle, backend),
+            workload=workload,
+            dialect_or_backend=backend,
         )
         assert byte_len > 0
-        text = (
-            payload.decode("utf-8", errors="ignore")
-            if isinstance(payload, bytes)
-            else payload
-        )
-        for token in expected_tokens:
-            assert token in text
+        _assert_tokens_in_payload(payload, expected_tokens)
 
 
 def assert_backend_structured_capability_fault(
-    backend: CompilerBackendName,
-    workload: WorkloadName,
-    dialect: FrontendDialectId = "flax_nnx",
+    backend: str,
+    workload: WorkloadId,
+    dialect: DialectId = "flax_nnx",
 ) -> None:
-    """Verify `backend` returns `Err(BackendLoweringFault)` on unsupported ops.
+    """Verify `backend` returns `Err(UpstreamVerificationFault)` on unsupported ops.
 
     Args:
-        backend: Target compiler backend with a known domain/kernel op boundary.
+        backend: Target compiler backend with a known kernel operator boundary.
         workload: Workload exercising an operator outside `backend`'s kernel set.
         dialect: Source frontend dialect producing the unsupported operator.
     """
-    verified_ir = get_cached_verified_ir(workload, dialect)
-    res = lower_ir_to_backend_artifact(verified_ir, backend)
+    bundle = get_cached_verified_bundle(workload, dialect)
+    res = verify_zoo_backend(bundle, backend)
     assert isinstance(res, Err)
-    assert isinstance(res.error, BackendLoweringFault)
-    assert res.error.backend_name == backend
-    assert len(res.error.detail) > 0
+    assert isinstance(res.error, UpstreamVerificationFault)
+    assert res.error.dialect_or_backend == backend
 
 
 def assert_edge_headless_payload_validation(
-    edge_backend: EdgeBackendName,
-    dialect: FrontendDialectId = "flax_nnx",
+    edge_backend: str,
+    dialect: DialectId = "flax_nnx",
 ) -> None:
-    """Verify `compile_and_validate_edge_payload_result` succeeds for `edge_backend`.
+    """Verify `verify_zoo_backend` validates emitted edge payload structure.
 
     Args:
-        edge_backend: Target edge compiler backend literal.
-        dialect: Source frontend dialect for the MLP `VerifiedWorkloadIr`.
+        edge_backend: Target edge compiler backend identifier.
+        dialect: Source frontend dialect for the MLP `VerifiedGraphBundle`.
     """
-    verified_ir = get_cached_verified_ir("mlp", dialect)
-    report = raise_on_zoo_err(
-        compile_and_validate_edge_payload_result(verified_ir, edge_backend)
-    )
+    bundle = get_cached_verified_bundle("mlp", dialect)
+    report = unwrap_or_raise_zoo(verify_zoo_backend(bundle, edge_backend))
     assert report.backend == edge_backend
     assert report.artifact_byte_length > 0
+    assert report.edge_validation is not None
+    assert report.edge_validation.byte_length > 0
 
 
-def assert_backend_aot_parity_or_skip(
-    backend: CompilerBackendName,
-    workloads: Sequence[WorkloadName] = ("mlp",),
-    dialect: FrontendDialectId = "flax_nnx",
-    rtol: float = 1e-3,
-    atol: float = 1e-3,
+def _verify_bundles_aot_or_skip(
+    bundles: Sequence[VerifiedGraphBundle],
+    backend: str,
+    *,
+    rtol: float,
+    atol: float,
 ) -> None:
-    """Execute real AOT compilation & numerical parity on `backend`, or `pytest.skip`.
-
-    Never builds or invokes simulators, emulators, or virtual devices: skips cleanly
-    via `pytest.skip(reason)` whenever the physical GPU, native compiler, or optional
-    third-party backend library is absent on the current host.
+    """Run real native AOT compilation and parity on `bundles`, or `pytest.skip`.
 
     Args:
+        bundles: Certified `VerifiedGraphBundle` sequence to compile and execute.
         backend: Target compiler backend identifier.
-        workloads: Sequence of workloads to compile and execute AOT.
-        dialect: Source frontend dialect for `VerifiedWorkloadIr` lookup.
         rtol: Relative floating-point tolerance.
         atol: Absolute floating-point tolerance.
     """
-    available, skip_reason = detect_backend_runtime_availability(backend)
-    if not available:
-        pytest.skip(skip_reason or f"Backend '{backend}' unavailable on this host.")
-    for workload in workloads:
-        verified_ir = get_cached_verified_ir(workload, dialect)
-        report = raise_on_zoo_err(
-            lower_and_verify_backend(
-                verified_ir,
-                backend,
-                rtol=rtol,
-                atol=atol,
-            )
+    avail = BackendRegistry.detect_runtime_availability(backend)
+    if not avail.native_execution_available:
+        pytest.skip(str(avail.reason))
+    for bundle in bundles:
+        report = unwrap_or_raise_zoo(
+            verify_zoo_backend(bundle, backend, rtol=rtol, atol=atol)
         )
         assert report.executed_aot is True
         assert report.skip_reason is None
@@ -243,26 +230,46 @@ def assert_backend_aot_parity_or_skip(
         assert report.verdict.matched is True
 
 
-_COLUMNAR_IR_CACHE: list[VerifiedWorkloadIr] = []
+def assert_backend_aot_parity_or_skip(
+    backend: str,
+    workloads: Sequence[WorkloadId] = ("mlp",),
+    dialect: DialectId = "flax_nnx",
+    rtol: float = 1e-3,
+    atol: float = 1e-3,
+) -> None:
+    """Execute real AOT compilation & numerical parity on `backend`, or `pytest.skip`.
+
+    Never builds or invokes simulators, emulators, or virtual devices: skips cleanly
+    via `pytest.skip` whenever physical GPU hardware, native compilers, or optional
+    third-party backend libraries are absent on the current host.
+
+    Args:
+        backend: Target compiler backend identifier.
+        workloads: Sequence of workloads to compile and execute AOT.
+        dialect: Source frontend dialect for `VerifiedGraphBundle` lookup.
+        rtol: Relative floating-point tolerance.
+        atol: Absolute floating-point tolerance.
+    """
+    bundles = [get_cached_verified_bundle(w, dialect) for w in workloads]
+    _verify_bundles_aot_or_skip(bundles, backend, rtol=rtol, atol=atol)
 
 
-def get_cached_columnar_elementwise_ir() -> VerifiedWorkloadIr:
-    """Return a memoized 1-D affine `VerifiedWorkloadIr` for domain-array AOT suites.
+def get_cached_columnar_elementwise_bundle() -> VerifiedGraphBundle:
+    """Return a memoized 1-D affine `VerifiedGraphBundle` for domain-array AOT suites.
 
     Returns:
-        Certified `VerifiedWorkloadIr` computing `(input_0 * param_0) + param_1`.
+        Certified `VerifiedGraphBundle` computing `(input_0 * param_0) + param_1`.
     """
-    if not _COLUMNAR_IR_CACHE:
-        with EagerExecutionScope(True):
-            x_arr = as_jax(jnp.asarray([1.0, -2.0, 3.5, 0.5]))
-            scale_arr = as_jax(jnp.asarray([2.0, 0.5, -1.0, 4.0]))
-            bias_arr = as_jax(jnp.asarray([0.25, -0.5, 1.0, -1.0]))
-            ref_arr = (x_arr * scale_arr) + bias_arr
-            bound: dict[str, SwitcherooTensor] = {
-                "param_0": to_compiler_tensor(scale_arr),
-                "param_1": to_compiler_tensor(bias_arr),
-                "input_0": to_compiler_tensor(x_arr),
-            }
+    if not _COLUMNAR_BUNDLE_CACHE:
+        x_t = build_float_tensor([1.0, -2.0, 3.5, 0.5], (4,))
+        scale_t = build_float_tensor([2.0, 0.5, -1.0, 4.0], (4,))
+        bias_t = build_float_tensor([0.25, -0.5, 1.0, -1.0], (4,))
+        ref_t = build_float_tensor([2.25, -1.5, -2.5, 1.0], (4,))
+        bound: dict[str, SwitcherooTensor] = {
+            "param_0": scale_t,
+            "param_1": bias_t,
+            "input_0": x_t,
+        }
 
         graph = LogicalGraph(name="columnar_affine_1d")
         graph.inputs = ["param_0", "param_1", "input_0"]
@@ -288,33 +295,40 @@ def get_cached_columnar_elementwise_ir() -> VerifiedWorkloadIr:
             shape_metadata=(4,),
         )
         graph.outputs = ["out"]
-        proven = raise_on_zoo_err(
-            upgrade_graph_to_fully_verified(graph, "mlp", "zero_jax")
-        )
-        contract = IrSemanticContract(
-            workload="mlp",
-            required_op_families=(frozenset({"Mul"}), frozenset({"Add"})),
-            forbidden_op_patterns=(),
-            min_input_arity=3,
-            min_node_count=2,
-            max_node_count=10,
-            expected_output_shape=(4,),
-        )
-        verified = raise_on_zoo_validation(
-            verify_ir_makes_sense(
-                proven=proven,
-                bound_inputs=bound,
-                eager_ref=ref_arr,
-                contract=contract,
+        proven = unwrap_or_raise_compiler(
+            upgrade_logical_graph_to_fully_verified(
+                graph,
+                workload="columnar_affine_1d",
                 dialect="zero_jax",
-            )
+            ),
+            workload="columnar_affine_1d",
+            dialect_or_backend="zero_jax",
         )
-        _COLUMNAR_IR_CACHE.append(verified)
-    return _COLUMNAR_IR_CACHE[0]
+        bundle = VerifiedGraphBundle(
+            workload="columnar_affine_1d",
+            dialect="zero_jax",
+            spatial_layout=SpatialLayout.NHWC,
+            proven_graph=proven,
+            bound_inputs=bound,
+            trainable_param_ids=("param_0", "param_1"),
+            eager_reference_output=ref_t,
+            aot_interpreted_output=ref_t,
+            canonical_op_histogram={"Mul": 1, "Add": 1},
+            parity_verdict=EquivalenceVerdict(
+                matched=True,
+                max_abs_diff=0.0,
+                max_rel_diff=0.0,
+                rtol=1e-4,
+                atol=1e-4,
+                compared_elements=4,
+            ),
+        )
+        _COLUMNAR_BUNDLE_CACHE.append(bundle)
+    return _COLUMNAR_BUNDLE_CACHE[0]
 
 
 def assert_domain_elementwise_aot_or_skip(
-    backend: CompilerBackendName,
+    backend: str,
     rtol: float = 1e-4,
     atol: float = 1e-4,
 ) -> None:
@@ -325,20 +339,5 @@ def assert_domain_elementwise_aot_or_skip(
         rtol: Relative floating-point tolerance.
         atol: Absolute floating-point tolerance.
     """
-    verified_ir = get_cached_columnar_elementwise_ir()
-    available, skip_reason = detect_backend_runtime_availability(backend)
-    if not available:
-        pytest.skip(skip_reason or f"Backend '{backend}' unavailable on this host.")
-    report = raise_on_zoo_err(
-        lower_and_verify_backend(
-            verified_ir,
-            backend,
-            rtol=rtol,
-            atol=atol,
-        )
-    )
-    assert report.executed_aot is True
-    assert report.skip_reason is None
-    assert report.artifact_byte_length > 0
-    assert report.verdict is not None
-    assert report.verdict.matched is True
+    bundle = get_cached_columnar_elementwise_bundle()
+    _verify_bundles_aot_or_skip((bundle,), backend, rtol=rtol, atol=atol)

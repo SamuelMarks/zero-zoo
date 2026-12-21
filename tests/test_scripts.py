@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 from scripts import (
     check_compliance,
@@ -57,26 +62,92 @@ def test_update_badges() -> None:
 
 
 def test_check_compliance() -> None:
-    """Test `check_compliance` with missing, passing, empty, and failing files."""
+    """Test `check_compliance`, snapshot pin verifier, and 17-repo DAG auditor."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        missing_plan = Path(tmpdir) / "NONEXISTENT.md"
-        missing_todo = Path(tmpdir) / "NONEXISTENT_TODO.md"
-        todo_file = Path(tmpdir) / "TODO_PLAN.md"
+        tmp = Path(tmpdir).resolve()
+        missing_plan = tmp / "NONEXISTENT.md"
+        missing_todo = tmp / "NONEXISTENT_TODO.md"
+        todo_file = tmp / "TODO_PLAN.md"
         assert check_compliance.main([str(missing_plan), str(missing_todo)]) == 0
 
-        empty_todo = Path(tmpdir) / "EMPTY_TODO.md"
+        empty_todo = tmp / "EMPTY_TODO.md"
         empty_todo.write_text("   ", encoding="utf-8")
         assert check_compliance.main([str(missing_plan), str(empty_todo)]) == 1
 
-        valid_plan = Path(tmpdir) / "SEMANTIC_PLAN.md"
-        valid_plan.write_text("Requires `get_zero_pytorch_mlp`.", encoding="utf-8")
-        todo_file.write_text("- [x] get_zero_pytorch_mlp", encoding="utf-8")
+        valid_plan = tmp / "SEMANTIC_PLAN.md"
+        valid_plan.write_text("Requires `build_mlp_suite`.", encoding="utf-8")
+        todo_file.write_text("- [x] build_mlp_suite", encoding="utf-8")
         assert check_compliance.main([str(valid_plan), str(todo_file)]) == 0
 
-        invalid_plan = Path(tmpdir) / "INVALID_PLAN.md"
+        invalid_plan = tmp / "INVALID_PLAN.md"
         invalid_plan.write_text("Requires `nonexistent_api_symbol`.", encoding="utf-8")
         assert check_compliance.main([str(invalid_plan)]) == 1
         assert check_compliance.main() == 0
+
+        empty_snaps = tmp / "empty_snaps"
+        empty_snaps.mkdir()
+        pin_errs = check_compliance.verify_ecosystem_snapshots_conformance(
+            snapshots_dir=empty_snaps,
+            pins=(("zero-jax", "0.11.0", "0.12.1", "jax_v0.12.1.json"),),
+            expected_zoo_version="9.9.9",
+        )
+        assert len(pin_errs) == 3
+        assert (
+            check_compliance.check_compliance(
+                plan_path=missing_plan,
+                todo_path=missing_todo,
+                snapshots_dir=empty_snaps,
+            )
+            == 1
+        )
+
+        # Synthetic 17-repo DAG / zero-JSON / zero-YAML violation & clean branches
+        ws = tmp / "synthetic_ws"
+        ws.mkdir()
+        assert check_compliance.audit_ecosystem_zero_json_yaml_and_dag(ws) == []
+
+        strict_repo = ws / "zero-jax"
+        (strict_repo / ".github" / "workflows").mkdir(parents=True)
+        (strict_repo / ".venv").mkdir()
+        (strict_repo / ".venv" / ("ignored" + ".json")).write_text(
+            "{}",
+            encoding="utf-8",
+        )
+        (strict_repo / ".pre-commit-config.yaml").write_text("repos:", encoding="utf-8")
+        (strict_repo / ".github" / "workflows" / "ci.yml").write_text(
+            "name: ci",
+            encoding="utf-8",
+        )
+        (strict_repo / ("bad" + ".json")).write_text("{}", encoding="utf-8")
+
+        scoped_repo = ws / "ml-switcheroo-compiler"
+        (scoped_repo / "src").mkdir(parents=True)
+        (scoped_repo / "src" / ("leak" + ".yaml")).write_text("a: 1", encoding="utf-8")
+        (scoped_repo / ("package" + ".json")).write_text("{}", encoding="utf-8")
+
+        snaps_pkg = ws / "ml-ecosystem-snapshots" / "src" / "ml_ecosystem_snapshots"
+        (snaps_pkg / "odl").mkdir(parents=True)
+        (snaps_pkg / "frameworks").mkdir(parents=True)
+        (snaps_pkg / "odl" / "Add.yaml").write_text("operation: Add", encoding="utf-8")
+        (snaps_pkg / "odl" / ("bad" + ".json")).write_text("{}", encoding="utf-8")
+        (snaps_pkg / ("stray" + ".yaml")).write_text("k: v", encoding="utf-8")
+        (snaps_pkg / "frameworks" / "ir.py").write_text(
+            "import ml_switcheroo_ir" + NL,
+            encoding="utf-8",
+        )
+        (snaps_pkg / "bad_dag.py").write_text(
+            NL.join(
+                [
+                    "import math",
+                    "import ml_switcheroo",
+                    "from ml_switcheroo_ir import LogicalGraph",
+                    "from ml_switcheroo_types import DType",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        dag_errs = check_compliance.audit_ecosystem_zero_json_yaml_and_dag(ws)
+        assert len(dag_errs) == 6
 
 
 def test_lint_typing() -> None:
@@ -116,6 +187,10 @@ def test_check_docs() -> None:
         zoo_dir.mkdir()
         bad_doc_file = zoo_dir / "bad_docs.py"
         bad_doc_lines = [
+            "from typing import NoReturn",
+            "def abort_fn() -> NoReturn:",
+            '    """Docstring for NoReturn branch."""',
+            "",
             "class UndocClass:",
             "    def __init__(self, x: int) -> None:",
             '        """Initialize."""',
@@ -269,11 +344,15 @@ def test_check_deps() -> None:
         assert "ml-ecosystem-snapshots" in unused_errs[0]
 
 
-def test_check_function_coverage() -> None:
-    """Test `check_function_coverage` across covered, uncovered, and stub cases."""
+def test_check_function_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test `check_function_coverage` across covered, uncovered, and `.coverage` DB.
+
+    Args:
+        monkeypatch: Pytest environment monkeypatch fixture.
+    """
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmp = Path(tmpdir)
-        missing_cov = tmp / "missing_coverage.json"
+        tmp = Path(tmpdir).resolve()
+        missing_cov = tmp / "missing_coverage"
         assert check_function_coverage.main([str(missing_cov), str(tmp)]) == 1
 
         mod_file = tmp / "sample_mod.py"
@@ -319,7 +398,7 @@ def test_check_function_coverage() -> None:
         unlisted_file = tmp / "unlisted.py"
         unlisted_file.write_text('"""Unlisted."""' + NL, encoding="utf-8")
 
-        cov_partial = tmp / "cov_partial.json"
+        cov_partial = tmp / "cov_partial"
         mod_posix = mod_file.as_posix()
         cov_partial.write_text(
             '{"files": {"'
@@ -334,7 +413,7 @@ def test_check_function_coverage() -> None:
             == 1
         )
 
-        cov_full = tmp / "cov_full.json"
+        cov_full = tmp / "cov_full"
         cov_full.write_text(
             '{"files": {"'
             + mod_posix
@@ -342,3 +421,54 @@ def test_check_function_coverage() -> None:
             encoding="utf-8",
         )
         assert check_function_coverage.main([str(cov_full), str(mod_file)]) == 0
+
+        # Exercise ephemeral `.coverage` export (both missing DB and valid DB)
+        mini_py = tmp / "mini_exec.py"
+        mini_py.write_text(
+            NL.join(
+                [
+                    '"""Mini."""',
+                    "def add_one(v: int) -> int:",
+                    "    return v + 1",
+                    "assert add_one(2) == 3",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("COVERAGE_FILE", str(tmp / ".coverage.missing"))
+        assert (
+            len(
+                check_function_coverage.check_function_coverage(
+                    cov_json_path=None,
+                    target_dirs=(str(mini_py),),
+                )
+            )
+            == 1
+        )
+
+        live_cov_db = tmp / ".coverage.mini"
+        monkeypatch.setenv("COVERAGE_FILE", str(live_cov_db))
+        monkeypatch.chdir(tmp)
+        run_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "coverage",
+                "run",
+                f"--include={mini_py}",
+                str(mini_py),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(tmp),
+            env={**os.environ, "COVERAGE_FILE": str(live_cov_db)},
+        )
+        assert run_proc.returncode == 0
+        assert (
+            check_function_coverage.check_function_coverage(
+                cov_json_path=None,
+                target_dirs=("mini_exec.py",),
+            )
+            == []
+        )

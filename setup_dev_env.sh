@@ -5,8 +5,11 @@ set -euo pipefail
 
 if [[ "${1:-}" == "--local-siblings" ]]; then
   echo "Setting up local sibling editable environment..."
+  python3 -m pip install -e ../ml-switcheroo-types
+  python3 -m pip install -e ../ml-ecosystem-snapshots
   python3 -m pip install -e ../ml-switcheroo-ir
   python3 -m pip install -e ../ml-switcheroo-compiler
+  python3 -m pip install -e ../ml-switcheroo
   python3 -m pip install -e ../zero-jax
   python3 -m pip install -e ../zero-flax
   python3 -m pip install -e ../zero-pytorch

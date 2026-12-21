@@ -1,7 +1,8 @@
-"""Tests for Gemma 4 architectures and weight serialization."""
+"""Direct eager execution tests for the 8-dialect Gemma 4 decoder block suite."""
 
 from __future__ import annotations
 
+import pytest
 import zero_jax.numpy as jnp
 import zero_keras
 import zero_mlx as zmx
@@ -11,89 +12,88 @@ from zero_flax import nnx
 from zero_jax import random
 from zero_pax.types import Tensor as PaxTensor
 
-from zero_zoo._types import as_jax
 from zero_zoo.gemma import (
-    Gemma4Config,
-    ZeroGemma4Block,
-    ZeroPaxGemma4Block,
-    _build_jax_pure_gemma4_module,
-    _dim_to_int,
-    build_canonical_gemma4_weights,
-    get_gemma4_native,
-    get_gemma4_zero,
-    get_zero_flax_linen_gemma4,
-    get_zero_jax_gemma4,
-    get_zero_keras_gemma4,
-    get_zero_mlx_gemma4,
-    get_zero_pax_gemma4,
-    get_zero_pytorch_gemma4,
-    get_zero_tensorflow_gemma4,
-    load_gemma4_weights,
-    t_gemma4_edge_cases,
-    t_gemma4_inference,
+    GEMMA4_SEMANTIC_CONTRACT,
+    ZeroFlaxLinenGemma4,
+    ZeroFlaxNNXGemma4,
+    ZeroKerasGemma4,
+    ZeroMlxGemma4,
+    ZeroPaxGemma4,
+    ZeroPyTorchGemma4,
+    ZeroTensorFlowGemma4,
+    _jax_gemma4_forward,
+    build_gemma4_archive,
+    build_gemma4_suite,
 )
 
 
-def test_gemma() -> None:
-    """Test Gemma 4 models, checkpoint loading, inference, and edge cases."""
-    assert get_gemma4_native()
-    assert get_gemma4_zero()
-    assert load_gemma4_weights()
-    assert t_gemma4_inference()
-    assert t_gemma4_edge_cases()
+@pytest.mark.torch
+def test_pytorch_gemma4_forward() -> None:
+    """Verify `ZeroPyTorchGemma4` forward shape and suite construction."""
+    model = ZeroPyTorchGemma4()
+    model.eval()
+    tok = zero_torch.tensor([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=zero_torch.int32)
+    assert model(tok).shape == (2, 4, 32)
+    suite = build_gemma4_suite(seed=23)
+    assert suite.workload == "gemma4"
+    assert suite.semantic_contract == GEMMA4_SEMANTIC_CONTRACT
 
 
-def test_gemma_dialect_getters_and_mha_configs() -> None:
-    """Test all 8 Gemma 4 dialect getters under MHA (`repeats=1`) and GQA (`kv>1`)."""
-    assert _dim_to_int("B", 3) == 3
-    mha_cfg = Gemma4Config(num_heads=2, num_kv_heads=2)
-    tokens_jax = as_jax(jnp.asarray([[0, 1, 2, 3]], dtype=jnp.int32))
+@pytest.mark.tf
+def test_keras_and_tensorflow_gemma4_forward() -> None:
+    """Verify `ZeroKerasGemma4` and `ZeroTensorFlowGemma4` forward shapes."""
+    k_mod = ZeroKerasGemma4()
+    x_k = zero_keras.ops.convert_to_tensor([[0, 1, 2, 3], [4, 5, 6, 7]], dtype="int32")
+    assert zero_keras.ops.shape(k_mod(x_k)) == (2, 4, 32)
 
-    nnx_mha = ZeroGemma4Block(mha_cfg, rngs=nnx.Rngs(0))
-    assert nnx_mha(tokens_jax).shape == (1, 4, mha_cfg.vocab_size)
+    tf_mod = ZeroTensorFlowGemma4()
+    x_tf = ztf.constant([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=ztf.int32)
+    assert tf_mod(x_tf).shape == (2, 4, 32)
 
-    linen_mha = get_zero_flax_linen_gemma4(mha_cfg)
-    assert linen_mha(tokens_jax).shape == (1, 4, mha_cfg.vocab_size)
 
-    init_fn, fwd_fn = get_zero_jax_gemma4(mha_cfg)
-    jax_p = init_fn(as_jax(random.PRNGKey(0)))
-    assert fwd_fn(jax_p, tokens_jax).shape == (1, 4, mha_cfg.vocab_size)
+@pytest.mark.jax
+def test_flax_and_jax_gemma4_forward() -> None:
+    """Verify `ZeroFlaxNNXGemma4`, `ZeroFlaxLinenGemma4`, and `_jax_gemma4_forward`."""
+    tok = jnp.asarray([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=jnp.int32)
+    nnx_mod = ZeroFlaxNNXGemma4(rngs=nnx.Rngs(0))
+    assert nnx_mod(tok).shape == (2, 4, 32)
 
-    pax_mha = get_zero_pax_gemma4(mha_cfg)
-    pax_tokens = PaxTensor([0.0, 1.0, 2.0, 3.0], (1, 4))
-    assert pax_mha(pax_tokens).shape == (1, 4, mha_cfg.vocab_size)
-    assert ZeroPaxGemma4Block()(pax_tokens).shape == (1, 4, 32)
+    linen_mod = ZeroFlaxLinenGemma4()
+    variables = linen_mod.init(random.PRNGKey(0), tok)
+    out_linen = linen_mod.apply(variables, tok)
+    assert isinstance(out_linen, jnp.ndarray)
+    assert out_linen.shape == (2, 4, 32)
 
-    keras_mha = get_zero_keras_gemma4(mha_cfg)
-    assert keras_mha(zero_keras.ops.zeros((1, 4), dtype="int32")) is not None
-    assert keras_mha(None) is not None
-    assert keras_mha([zero_keras.ops.zeros((1, 4), dtype="int32")]) is not None
-    gqa_multi_kv = Gemma4Config(num_heads=4, num_kv_heads=2)
-    assert get_zero_keras_gemma4(gqa_multi_kv) is not None
+    params = {
+        "emb": jnp.ones((32, 16)),
+        "norm1_scale": jnp.zeros((16,)),
+        "wq": jnp.ones((16, 16)),
+        "wk": jnp.ones((16, 8)),
+        "wv": jnp.ones((16, 8)),
+        "wo": jnp.ones((16, 16)),
+        "norm2_scale": jnp.zeros((16,)),
+        "w_gate": jnp.ones((16, 32)),
+        "w_up": jnp.ones((16, 32)),
+        "w_down": jnp.ones((32, 16)),
+        "w_lm": jnp.ones((16, 32)),
+    }
+    assert _jax_gemma4_forward(params, tok).shape == (2, 4, 32)
 
-    mlx_mha = get_zero_mlx_gemma4(mha_cfg)
-    assert mlx_mha(zmx.zeros((1, 4), dtype=zmx.int32)).shape == (
-        1,
-        4,
-        mha_cfg.vocab_size,
-    )
 
-    pt_mha = get_zero_pytorch_gemma4(mha_cfg)
-    assert pt_mha(zero_torch.tensor([[0, 1, 2, 3]])).shape == (
-        1,
-        4,
-        mha_cfg.vocab_size,
-    )
+@pytest.mark.mlx
+def test_mlx_gemma4_forward() -> None:
+    """Verify `ZeroMlxGemma4` forward shape."""
+    model = ZeroMlxGemma4()
+    model.eval()
+    tok = zmx.array([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=zmx.int32)
+    assert model(tok).shape == (2, 4, 32)
 
-    tf_mha = get_zero_tensorflow_gemma4(mha_cfg)
-    assert tf_mha(ztf.zeros((1, 4), dtype="int32")).shape == (
-        1,
-        4,
-        mha_cfg.vocab_size,
-    )
 
-    pure_g = _build_jax_pure_gemma4_module(
-        build_canonical_gemma4_weights(),
-        Gemma4Config(),
-    )
-    assert pure_g.forward_fn([], {}, ()).is_err()
+@pytest.mark.pax
+def test_pax_gemma4_forward_and_archive() -> None:
+    """Verify `ZeroPaxGemma4` forward shape and archive keys."""
+    archive = build_gemma4_archive(seed=3)
+    assert "w_gate" in archive.to_dict()
+    pax_mod = ZeroPaxGemma4().eval()
+    tok = PaxTensor([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], (2, 4))
+    assert pax_mod(tok).shape == (2, 4, 32)

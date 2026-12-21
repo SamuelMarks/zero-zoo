@@ -38,8 +38,10 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(
         "unittest",
         "pydantic",
         "cdd",
+        "ml_switcheroo_types",
         "ml_switcheroo_ir",
         "ml_switcheroo_compiler",
+        "ml_switcheroo",
         "ml_ecosystem_snapshots",
         "zero_jax",
         "zero_flax",
@@ -155,8 +157,10 @@ BANNED_REQUIREMENT_FILES: frozenset[str] = frozenset(
 RUNTIME_PACKAGE_TO_IMPORT: dict[str, frozenset[str]] = {
     "pydantic": frozenset({"pydantic"}),
     "cdd": frozenset({"cdd"}),
+    "ml-switcheroo-types": frozenset({"ml_switcheroo_types"}),
     "ml-switcheroo-ir": frozenset({"ml_switcheroo_ir"}),
     "ml-switcheroo-compiler": frozenset({"ml_switcheroo_compiler"}),
+    "ml-switcheroo": frozenset({"ml_switcheroo"}),
     "ml-ecosystem-snapshots": frozenset({"ml_ecosystem_snapshots"}),
     "zero-jax": frozenset({"zero_jax"}),
     "zero-flax": frozenset({"zero_flax"}),
@@ -380,15 +384,15 @@ def check_requirements_file(req_path: Path) -> list[str]:
 
 def check_used_runtime_requirements(
     req_path: Path = Path("requirements.txt"),
-    src_targets: Sequence[str] = ("src/zero_zoo",),
+    src_targets: Sequence[str] = ("src/zero_zoo", "tests"),
 ) -> list[str]:
     """Verify every runtime package declared in `req_path` is imported by `src_targets`.
 
-    Enforces the "Only depend if you use them" rule on runtime dependencies.
+    Enforces the "Only depend if you use them" rule across package and zoo test suites.
 
     Args:
         req_path: Path to the runtime `requirements.txt` manifest.
-        src_targets: Runtime source directories whose imports justify dependencies.
+        src_targets: Source and test directories whose imports justify dependencies.
 
     Returns:
         List of unused runtime dependency violation strings.

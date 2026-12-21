@@ -5,10 +5,10 @@
 [![Test Coverage](https://img.shields.io/badge/test_coverage-100%25-brightgreen.svg)](#)
 [![Doc Coverage](https://img.shields.io/badge/doc_coverage-100%25-brightgreen.svg)](#)
 
-Welcome to **zero-zoo**, the end-to-end verification and compilation proving ground for the Abstract ML Compiler ecosystem (`v0.0.3`).
+Welcome to **zero-zoo**, the end-to-end verification and compilation proving ground for the Abstract ML Compiler ecosystem (`v0.2.0`).
 
-`zero-zoo` proves three guarantees across a standardized zoo of neural architectures and training pipelines:
-0. **Dual-Mode Frontend Routing:** Both **Eager** and **Ahead-of-Time (AoT)** execution across all **7 `zero-*` ML framework frontends** (`zero-flax` [NNX & Linen], `zero-pax`, `zero-jax`, `zero-keras`, `zero-mlx`, `zero-pytorch`, `zero-tensorflow`) route directly through [`ml-switcheroo-compiler`](https://github.com/SamuelMarks/ml-switcheroo-compiler) (`v0.0.5`) into [`ml-switcheroo-ir`](https://github.com/SamuelMarks/ml-switcheroo-ir) (`v0.0.10`).
+`zero-zoo` proves four guarantees across a standardized zoo of neural architectures and training pipelines:
+0. **Tier-0 Identity & Dual-Mode Frontend Routing:** All 16 upstream ecosystem packages share identical Tier-0 [`ml-switcheroo-types`](https://github.com/SamuelMarks/ml-switcheroo-types) (`v0.0.2`) definitions (`DType`, `Device`, `TreeDef`, `OpSchema`, `SpatialLayout`, `StateParadigm`, `PartitionSpec`), and both **Eager** and **Ahead-of-Time (AoT)** execution across all **7 `zero-*` ML framework frontends** (`zero-flax` [NNX & Linen], `zero-pax`, `zero-jax`, `zero-keras`, `zero-mlx`, `zero-pytorch`, `zero-tensorflow`) route directly through [`ml-switcheroo-compiler`](https://github.com/SamuelMarks/ml-switcheroo-compiler) (`v0.0.7`) into [`ml-switcheroo-ir`](https://github.com/SamuelMarks/ml-switcheroo-ir) (`v0.0.12`) backed by [`ml-ecosystem-snapshots`](https://github.com/SamuelMarks/ml-ecosystem-snapshots) (`v0.0.11`).
 1. **Verified IR Semantics:** Every generated `ml-switcheroo-ir` graph is algebraically proven (`ProvenGraph[AcyclicAndSchemaPhase]` in Eager mode; `ProvenGraph[FullyVerifiedPhase]` with `hallucination_score == 0.0` in AoT and `grad_proven` reverse-mode AD), checked against per-architecture `IrSemanticContract` invariants and lossless JSON round-trips, and verified for 8-dialect float equivalence.
 2. **23-Backend Lowering & Per-Backend Suites:** Verified `ProvenGraph[FullyVerifiedPhase]` workloads lower across all **23 supported `ml-switcheroo-compiler` backends**, backed by **23 dedicated per-backend test suites** in `tests/backends/test_backend_*.py` (skipping cleanly without simulators/emulators when target hardware is absent and concatenating coverage shards in CI).
 
@@ -18,9 +18,10 @@ Standardized canonical implementations with shared `FrozenTensorArchive` weights
 - **MLP (`mlp.py`)** — 2-layer `Linear -> BatchNorm -> ReLU -> Linear` across all 8 dialects
 - **CNN (`cnn.py`)** — Spatial `Conv2D (3x3 SAME) -> BatchNorm -> ReLU -> Flatten -> Linear` with exact `NCHW`/`OIHW`/`OHWI` $\leftrightarrow$ `NHWC`/`HWIO` parity across all 8 dialects
 - **NanoGPT (`nanogpt.py`)** — Token embeddings, 2-head self-attention, residual `LayerNorm`, and LM head across all 8 dialects
-- **Gemma 4 (`gemma.py`)** — `RMSNorm`, per-head `RoPE`, Grouped-Query Attention (GQA), `GeGLU`, and `zero-orbax` checkpointing across all 8 dialects
-- **Qwen 3 (`qwen.py`)** — `RMSNorm`, per-head `QK-Norm`, configurable-`rope_theta` `RoPE`, GQA, `SwiGLU`, and `zero-orbax` checkpointing across all 8 dialects
-- **MNIST & Golden Seed Training (`mnist.py`, `golden_seed.py`)** — Multi-step `grad_proven` reverse-mode AD training across all 7 `zero-*` frontends (Eager & AoT) using `zero-grain`, `zero-optax`, `zero-orbax`, and `zero-chex`
+- **Gemma 4 (`gemma.py`)** — Zero-centered `RMSNorm`, per-head `RoPE`, Grouped-Query Attention (GQA), `GeGLU`, and LM head across all 8 dialects
+- **Qwen 3 (`qwen.py`)** — `RMSNorm`, per-head `QK-Norm`, `rope_theta=1e6` `RoPE`, GQA, `SwiGLU`, and LM head across all 8 dialects
+- **10-Step Golden-Seed Equivalence (`golden_seed.py`, `tests/test_parity.py`)** — Deterministic 10-step `grad_proven` training trajectories and step-10 forward/backend lowering equivalence across all 5 architectures, 8 dialects, and 23 compiler targets
+- **Autodiff & Training (`tests/test_training.py`)** — Reverse-mode `grad_proven` + central finite-difference gradcheck across all 8 dialects and end-to-end training & checkpointing integrating `zero-grain`, `zero-optax`, `zero-orbax`, and `zero-chex`
 
 All 8 frontend dialects:
 - **Flax NNX** (`zero_flax.nnx.Module`)
@@ -69,7 +70,7 @@ interrogate -vv -f 100 -M -i src/zero_zoo scripts tests
 
 # Full test suite enforcing 100% line, branch, and AST function coverage
 pytest
-python3 scripts/check_function_coverage.py coverage.json src/zero_zoo scripts tests
+python3 scripts/check_function_coverage.py
 
 # Run isolated per-backend environments via tox-uv
 tox -e backend-numpy,backend-jax,backend-pytorch,coverage-report
