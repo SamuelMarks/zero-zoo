@@ -19,7 +19,6 @@ from ml_switcheroo_compiler.verification import (
     GradVerificationReport,
     IrSemanticContract,
     VerifiedGraphBundle,
-    lower_and_verify_backend,
     run_eager_with_ir_audit,
     trace_and_verify_module,
     verify_cross_dialect_alignment,
@@ -46,6 +45,7 @@ from ml_switcheroo_types import (
 )
 from ml_switcheroo_types.pytree import PyTree
 
+from ._backend_aot import lower_and_verify_zoo_backend
 from ._errors import (
     UnknownDialectFault,
     UnknownWorkloadFault,
@@ -681,7 +681,7 @@ def verify_zoo_backend(
     Returns:
         `Ok(BackendVerificationReport)` or `Err(ZeroZooError)`.
     """
-    rep_res = lower_and_verify_backend(bundle, backend, rtol=rtol, atol=atol)
+    rep_res = lower_and_verify_zoo_backend(bundle, backend, rtol=rtol, atol=atol)
     if isinstance(rep_res, Err):
         return Err(
             UpstreamVerificationFault(

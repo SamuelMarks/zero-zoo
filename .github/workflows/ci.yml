@@ -145,7 +145,7 @@ jobs:
       env:
         COVERAGE_FILE: .coverage.linux-${{ matrix.backend }}
       run: |
-        pytest -o addopts="" --cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch "tests/backends/${{ matrix.suite }}"
+        pytest -o addopts="" --cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch --cov-fail-under=0 "tests/backends/${{ matrix.suite }}"
 
     - name: Upload Backend Coverage Shard
       uses: actions/upload-artifact@v7
@@ -177,7 +177,7 @@ jobs:
         COVERAGE_FILE: .coverage.macos-arm64
       run: |
         pytest tests -m mlx --no-cov
-        pytest -o addopts="" --cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch tests/backends/test_backend_mlx.py tests/backends/test_backend_metal.py
+        pytest -o addopts="" --cov=src/zero_zoo --cov=scripts --cov=tests --cov-branch --cov-fail-under=0 tests/backends/test_backend_mlx.py tests/backends/test_backend_metal.py
 
     - name: Upload macOS Coverage Shard
       uses: actions/upload-artifact@v7

@@ -8,8 +8,18 @@ from pathlib import Path
 
 import pytest
 from ml_switcheroo_compiler.core.errors import InvariantViolationFault
-from ml_switcheroo_compiler.verification import IrSemanticContract
-from ml_switcheroo_ir import CyclicGraphError
+from ml_switcheroo_compiler.core.tensor import Tensor as SwitcherooTensor
+from ml_switcheroo_compiler.verification import (
+    IrSemanticContract,
+    build_float_tensor,
+)
+from ml_switcheroo_ir import (
+    CyclicGraphError,
+    LogicalGraph,
+    LogicalNode,
+    ProvenGraph,
+    TensorSpec,
+)
 from ml_switcheroo_types import (
     Device,
     DeviceType,
@@ -23,6 +33,7 @@ from ml_switcheroo_types import (
 
 from tests.backends._harness import (
     get_cached_aligned_bundles,
+    get_cached_columnar_elementwise_bundle,
     get_cached_suite,
     get_cached_verified_bundle,
 )
@@ -55,6 +66,13 @@ from zero_zoo import (
     verify_zoo_suite_alignment,
     verify_zoo_workload_eager,
     verify_zoo_workload_eager_and_aot,
+)
+from zero_zoo._backend_aot import (
+    _preview_payload,
+    lower_and_verify_zoo_backend,
+    normalize_graph_for_onnx_opset18,
+    prepare_onnx_opset18_bundle,
+    synthesize_backend_aot_source,
 )
 from zero_zoo.mlp import ZeroPyTorchMLP
 
@@ -312,3 +330,430 @@ def test_registry_resolution_and_verification_fault_branches() -> None:
     mlp_bundle = get_cached_verified_bundle("mlp", "flax_nnx")
     assert isinstance(verify_zoo_grad(mlp_bundle, rtol=-1.0, atol=-1.0), Err)
     assert isinstance(verify_zoo_backend(mlp_bundle, "nonexistent_backend_xyz"), Err)
+
+
+def _build_comprehensive_synthetic_graph() -> LogicalGraph:
+    """Build an acyclic `LogicalGraph` covering all AOT & ONNX Opset-18 operators.
+
+    Returns:
+        `LogicalGraph` exercising scalar/vector constants, shape & slice edge cases,
+        casts, gathers, concatenations, and reductions.
+    """
+    graph = LogicalGraph(name="synthetic_all_ops")
+    graph.inputs = ["inp_x"]
+    graph.input_specs["inp_x"] = TensorSpec(shape=(2,), dtype=DType("float32"))
+    nodes: list[LogicalNode] = [
+        LogicalNode(
+            id="inp_x",
+            op_type="Input",
+            domain="ai.onnx",
+            inputs=[],
+            outputs=["inp_x"],
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="c_scalar",
+            op_type="Constant",
+            domain="ai.onnx",
+            inputs=[],
+            outputs=["c_scalar"],
+            attributes={"value": 2.0},
+            shape_metadata=(),
+        ),
+        LogicalNode(
+            id="c_vec",
+            op_type="Constant",
+            domain="ai.onnx",
+            inputs=[],
+            outputs=["c_vec"],
+            attributes={"value": [1.0, 2.0]},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="cos_scalar",
+            op_type="ConstantOfShape",
+            domain="ai.onnx",
+            inputs=[],
+            outputs=["cos_scalar"],
+            attributes={"value": 0.5},
+            shape_metadata=(),
+        ),
+        LogicalNode(
+            id="cos_list",
+            op_type="ConstantOfShape",
+            domain="ai.onnx",
+            inputs=[],
+            outputs=["cos_list"],
+            attributes={"value": [1.25]},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="cos_nonnum",
+            op_type="ConstantOfShape",
+            domain="ai.onnx",
+            inputs=[],
+            outputs=["cos_nonnum"],
+            attributes={"value": ["non_numeric"]},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="cos_none",
+            op_type="ConstantOfShape",
+            domain="ai.onnx",
+            inputs=[],
+            outputs=["cos_none"],
+            attributes={},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_add",
+            op_type="Add",
+            domain="ai.onnx",
+            inputs=["inp_x:0", "c_vec"],
+            outputs=["n_add"],
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_neg",
+            op_type="Neg",
+            domain="ai.onnx",
+            inputs=["n_add"],
+            outputs=["n_neg"],
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_where",
+            op_type="Where",
+            domain="ai.onnx",
+            inputs=["n_add", "n_neg", "cos_list"],
+            outputs=["n_where"],
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_reshape",
+            op_type="Reshape",
+            domain="ai.onnx",
+            inputs=["n_where"],
+            outputs=["n_reshape"],
+            attributes={"shape": [2, True]},
+            shape_metadata=None,
+        ),
+        LogicalNode(
+            id="n_transpose",
+            op_type="Transpose",
+            domain="ai.onnx",
+            inputs=["n_reshape"],
+            outputs=["n_transpose"],
+            attributes={"perm": [0]},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_bcast",
+            op_type="BroadcastTo",
+            domain="ai.onnx",
+            inputs=["n_transpose"],
+            outputs=["n_bcast"],
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_unsq_empty",
+            op_type="Unsqueeze",
+            domain="ai.onnx",
+            inputs=["n_bcast"],
+            outputs=["n_unsq_empty"],
+            attributes={},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_unsq",
+            op_type="Unsqueeze",
+            domain="ai.onnx",
+            inputs=["n_unsq_empty"],
+            outputs=["n_unsq"],
+            attributes={"axis": 0},
+            shape_metadata=(1, 2),
+        ),
+        LogicalNode(
+            id="n_sq_empty",
+            op_type="Squeeze",
+            domain="ai.onnx",
+            inputs=["n_unsq"],
+            outputs=["n_sq_empty"],
+            attributes={},
+            shape_metadata=(1, 2),
+        ),
+        LogicalNode(
+            id="n_sq",
+            op_type="Squeeze",
+            domain="ai.onnx",
+            inputs=["n_sq_empty"],
+            outputs=["n_sq"],
+            attributes={"axes": [0]},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_slice_empty",
+            op_type="Slice",
+            domain="ai.onnx",
+            inputs=["n_sq"],
+            outputs=["n_slice_empty"],
+            attributes={},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_slice_1d",
+            op_type="Slice",
+            domain="ai.onnx",
+            inputs=["n_slice_empty"],
+            outputs=["n_slice_1d"],
+            attributes={"starts": [0], "ends": [2147483647]},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_slice_2d",
+            op_type="Slice",
+            domain="ai.onnx",
+            inputs=["n_unsq"],
+            outputs=["n_slice_2d"],
+            attributes={
+                "starts": [0, 0],
+                "ends": [1, 2],
+                "axes": [0, 1],
+                "steps": [1, 2],
+            },
+            shape_metadata=(1, 1),
+        ),
+        LogicalNode(
+            id="n_gather",
+            op_type="Gather",
+            domain="ai.onnx",
+            inputs=["n_slice_1d", "c_vec"],
+            outputs=["n_gather"],
+            attributes={"axis": 0},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_gather_noax",
+            op_type="Gather",
+            domain="ai.onnx",
+            inputs=["n_slice_1d", "c_vec"],
+            outputs=["n_gather_noax"],
+            attributes={},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_cast_int",
+            op_type="Cast",
+            domain="ai.onnx",
+            inputs=["n_gather"],
+            outputs=["n_cast_int"],
+            attributes={"to": 7},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_cast_str",
+            op_type="Cast",
+            domain="ai.onnx",
+            inputs=["n_cast_int"],
+            outputs=["n_cast_str"],
+            attributes={"dtype": "DType.float32"},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_cast_unk",
+            op_type="Cast",
+            domain="ai.onnx",
+            inputs=["n_cast_str"],
+            outputs=["n_cast_unk"],
+            attributes={"to": 999},
+            shape_metadata=(2,),
+        ),
+        LogicalNode(
+            id="n_concat_noax",
+            op_type="Concat",
+            domain="ai.onnx",
+            inputs=["n_cast_unk", "n_gather_noax"],
+            outputs=["n_concat_noax"],
+            attributes={},
+            shape_metadata=(4,),
+        ),
+        LogicalNode(
+            id="n_concat_ax",
+            op_type="Concat",
+            domain="ai.onnx",
+            inputs=["n_concat_noax", "cos_nonnum", "cos_none"],
+            outputs=["n_concat_ax"],
+            attributes={"axis": 0},
+            shape_metadata=(8,),
+        ),
+        LogicalNode(
+            id="n_red_keep",
+            op_type="ReduceSum",
+            domain="ai.onnx",
+            inputs=["n_concat_ax"],
+            outputs=["n_red_keep"],
+            attributes={"axes": [0], "keepdims": 1},
+            shape_metadata=(1,),
+        ),
+        LogicalNode(
+            id="n_red_drop",
+            op_type="ReduceMean",
+            domain="ai.onnx",
+            inputs=["n_slice_2d"],
+            outputs=["n_red_drop"],
+            attributes={"axes": [0], "keepdims": 0},
+            shape_metadata=(1,),
+        ),
+        LogicalNode(
+            id="n_out",
+            op_type="Add",
+            domain="ai.onnx",
+            inputs=["n_red_keep", "n_red_drop"],
+            outputs=["n_out"],
+            shape_metadata=(1,),
+        ),
+    ]
+    for item in nodes:
+        graph.nodes[item.id] = item
+    graph.outputs = ["n_out:0"]
+    return graph
+
+
+def test_backend_aot_synthesis_onnx_normalization_and_faults() -> None:
+    """Verify AOT synthesis specs, ONNX Opset-18 normalization, and fault branches."""
+    assert _preview_payload(b"\x01\x02").startswith("bytes[2]:0102")
+    assert _preview_payload("abcd") == "abcd"
+
+    synth_graph = _build_comprehensive_synthetic_graph()
+    synthesized_backends: tuple[str, ...] = (
+        "numpy",
+        "numba",
+        "jax",
+        "edge_stablehlo",
+        "mlx",
+        "pytorch",
+        "tensorflow",
+        "dask",
+        "awkward",
+    )
+    for backend in synthesized_backends:
+        src_res = synthesize_backend_aot_source(synth_graph, backend, ("inp_x",))
+        assert isinstance(src_res, Ok)
+        assert "def _kernel(inp_x):" in src_res.value
+        assert "def aot_entry(*args):" in src_res.value
+
+    onnx_norm_res = normalize_graph_for_onnx_opset18(synth_graph)
+    assert isinstance(onnx_norm_res, Ok)
+    assert onnx_norm_res.value.nodes["n_bcast"].op_type == "Expand"
+    assert len(onnx_norm_res.value.nodes["n_slice_1d"].inputs) == 5
+
+    math_graph = LogicalGraph(name="rsqrt_square")
+    math_graph.inputs = ["x"]
+    math_graph.nodes["n_rsqrt"] = LogicalNode(
+        id="n_rsqrt",
+        op_type="Rsqrt",
+        domain="ai.onnx",
+        inputs=["x"],
+        outputs=["n_rsqrt"],
+        shape_metadata=(2,),
+    )
+    math_graph.nodes["n_sq"] = LogicalNode(
+        id="n_sq",
+        op_type="Square",
+        domain="ai.onnx",
+        inputs=["n_rsqrt"],
+        outputs=["n_sq"],
+        shape_metadata=(2,),
+    )
+    math_graph.outputs = ["n_sq"]
+    assert isinstance(synthesize_backend_aot_source(math_graph, "numpy", ("x",)), Ok)
+    math_onnx = normalize_graph_for_onnx_opset18(math_graph)
+    assert isinstance(math_onnx, Ok)
+    assert math_onnx.value.nodes["n_rsqrt"].op_type == "Div"
+    assert math_onnx.value.nodes["n_sq"].op_type == "Mul"
+
+    assert isinstance(
+        synthesize_backend_aot_source(math_graph, "unregistered_spec", ("x",)),
+        Err,
+    )
+
+    cyc_graph = LogicalGraph(name="cyclic_test")
+    cyc_graph.nodes["a"] = LogicalNode(
+        id="a",
+        op_type="Add",
+        domain="ai.onnx",
+        inputs=["b", "b"],
+        outputs=["a"],
+    )
+    cyc_graph.nodes["b"] = LogicalNode(
+        id="b",
+        op_type="Add",
+        domain="ai.onnx",
+        inputs=["a", "a"],
+        outputs=["b"],
+    )
+    cyc_graph.outputs = ["a"]
+    assert isinstance(synthesize_backend_aot_source(cyc_graph, "numpy", ()), Err)
+    assert isinstance(normalize_graph_for_onnx_opset18(cyc_graph), Err)
+
+    col_bundle = get_cached_columnar_elementwise_bundle()
+    cyc_bundle = replace(col_bundle, proven_graph=ProvenGraph.mint(cyc_graph))
+    assert isinstance(lower_and_verify_zoo_backend(cyc_bundle, "edge_onnx"), Err)
+    assert isinstance(lower_and_verify_zoo_backend(cyc_bundle, "numpy"), Err)
+
+    ungr_graph = LogicalGraph(name="ungrounded_test")
+    ungr_graph.nodes["u"] = LogicalNode(
+        id="u",
+        op_type="MysteryHallucinatedOp",
+        domain="ai.onnx",
+        inputs=[],
+        outputs=["u"],
+        shape_metadata=(4,),
+    )
+    ungr_graph.outputs = ["u"]
+    ungr_bundle = replace(col_bundle, proven_graph=ProvenGraph.mint(ungr_graph))
+    assert isinstance(prepare_onnx_opset18_bundle(ungr_bundle), Err)
+    assert isinstance(lower_and_verify_zoo_backend(ungr_bundle, "numpy"), Err)
+
+    brace_graph = LogicalGraph(name="brace_test")
+    brace_graph.nodes["c"] = LogicalNode(
+        id="c",
+        op_type="Constant",
+        domain="ai.onnx",
+        inputs=[],
+        outputs=["c"],
+        attributes={"value": "unbalanced_{"},
+        shape_metadata=(1,),
+    )
+    brace_graph.outputs = ["c"]
+    brace_bundle = replace(col_bundle, proven_graph=ProvenGraph.mint(brace_graph))
+    assert isinstance(
+        lower_and_verify_zoo_backend(brace_bundle, "edge_stablehlo"),
+        Err,
+    )
+
+    unused_in_graph = col_bundle.proven_graph.thaw()
+    unused_in_graph.inputs = [*unused_in_graph.inputs, "unused_extra"]
+    unbound_bundle = replace(
+        col_bundle,
+        proven_graph=ProvenGraph.mint(unused_in_graph),
+    )
+    assert isinstance(prepare_onnx_opset18_bundle(unbound_bundle), Ok)
+    assert isinstance(lower_and_verify_zoo_backend(unbound_bundle, "numpy"), Ok)
+    assert isinstance(lower_and_verify_zoo_backend(col_bundle, "pure_python"), Ok)
+    assert isinstance(lower_and_verify_zoo_backend(col_bundle, "edge_onnx"), Ok)
+    assert isinstance(lower_and_verify_zoo_backend(col_bundle, "edge_stablehlo"), Ok)
+
+    bad_shape_inputs: dict[str, SwitcherooTensor] = {
+        "param_0": build_float_tensor([1.0, 2.0, 3.0], (3,)),
+        "param_1": col_bundle.bound_inputs["param_1"],
+        "input_0": col_bundle.bound_inputs["input_0"],
+    }
+    bad_shape_bundle = replace(col_bundle, bound_inputs=bad_shape_inputs)
+    assert isinstance(lower_and_verify_zoo_backend(bad_shape_bundle, "numpy"), Err)
+
+    wrong_ref = replace(
+        col_bundle,
+        eager_reference_output=build_float_tensor([99.0, 99.0, 99.0, 99.0], (4,)),
+    )
+    assert isinstance(lower_and_verify_zoo_backend(wrong_ref, "numpy"), Err)

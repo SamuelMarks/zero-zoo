@@ -33,7 +33,6 @@ from ml_switcheroo_compiler.verification import (
     extract_tensor_concrete_shape,
     extract_tensor_floats,
     generate_seeded_tensor,
-    lower_and_verify_backend,
     verify_cross_dialect_alignment,
 )
 from ml_switcheroo_ir import prove_acyclic_sorted
@@ -68,6 +67,7 @@ from ._registry import (
     compute_archive_treedef,
     parse_zoo_seed_u32,
     validate_zoo_shape,
+    verify_zoo_backend,
     verify_zoo_suite_alignment,
 )
 
@@ -516,20 +516,14 @@ def verify_golden_seed_training_equivalence(
     )
     backend_reports: dict[str, BackendVerificationReport] = {}
     for backend in resolved_aot_backends:
-        bk_res = lower_and_verify_backend(
+        bk_res = verify_zoo_backend(
             aot_trained,
             backend,
             rtol=max(rtol, 1e-3),
             atol=max(atol, 1e-3),
         )
         if isinstance(bk_res, Err):
-            return Err(
-                UpstreamVerificationFault(
-                    workload=suite.workload,
-                    dialect_or_backend=backend,
-                    upstream=bk_res.error,
-                )
-            )
+            return bk_res
         backend_reports[backend] = bk_res.value
 
     treedef = (
