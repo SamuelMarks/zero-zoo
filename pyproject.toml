@@ -22,30 +22,64 @@ allow-direct-references = true
 packages = ["src/zero_zoo"]
 
 [tool.hatch.metadata.hooks.requirements_txt]
-files = ["requirements.txt"]
+files = [
+    "requirements-jax.txt",
+    "requirements-flax.txt",
+    "requirements-pax.txt",
+    "requirements-keras.txt",
+    "requirements-tensorflow.txt",
+    "requirements-mlx.txt",
+    "requirements-pytorch.txt",
+]
 
 [tool.hatch.metadata.hooks.requirements_txt.optional-dependencies]
 dev = ["requirements-dev.txt", "requirements-test.txt"]
 test = ["requirements-test.txt"]
 jax = ["requirements-jax.txt"]
-flax = ["requirements-flax.txt"]
+flax = ["requirements-jax.txt", "requirements-flax.txt"]
 pax = ["requirements-pax.txt"]
 keras = ["requirements-keras.txt"]
 pytorch = ["requirements-pytorch.txt"]
 mlx = ["requirements-mlx.txt"]
-tensorflow = ["requirements-tensorflow.txt"]
-backend-numpy = ["requirements-backend-numpy.txt"]
+tensorflow = ["requirements-keras.txt", "requirements-tensorflow.txt"]
+backend-numpy = [
+    "requirements-backend-base.txt",
+    "requirements-backend-numpy.txt",
+]
 backend-jax = ["requirements-backend-jax.txt"]
 backend-pytorch = ["requirements-backend-pytorch.txt"]
 backend-tensorflow = ["requirements-backend-tensorflow.txt"]
-backend-keras = ["requirements-backend-keras.txt"]
+backend-keras = [
+    "requirements-backend-base.txt",
+    "requirements-backend-jax.txt",
+    "requirements-backend-keras.txt",
+]
 backend-mlx = ["requirements-backend-mlx.txt"]
-backend-dask = ["requirements-backend-dask.txt"]
-backend-numba = ["requirements-backend-numba.txt"]
-backend-sparse = ["requirements-backend-sparse.txt"]
-backend-awkward = ["requirements-backend-awkward.txt"]
-backend-pyarrow = ["requirements-backend-pyarrow.txt"]
-backend-onnx = ["requirements-backend-onnx.txt"]
+backend-dask = [
+    "requirements-backend-base.txt",
+    "requirements-backend-dask.txt",
+]
+backend-numba = [
+    "requirements-backend-base.txt",
+    "requirements-backend-numba.txt",
+]
+backend-sparse = [
+    "requirements-backend-base.txt",
+    "requirements-backend-numpy.txt",
+    "requirements-backend-sparse.txt",
+]
+backend-awkward = [
+    "requirements-backend-base.txt",
+    "requirements-backend-awkward.txt",
+]
+backend-pyarrow = [
+    "requirements-backend-base.txt",
+    "requirements-backend-pyarrow.txt",
+]
+backend-onnx = [
+    "requirements-backend-base.txt",
+    "requirements-backend-onnx.txt",
+]
 backend-cupy = ["requirements-backend-cupy.txt"]
 backend-dpnp = ["requirements-backend-dpnp.txt"]
 
@@ -76,6 +110,7 @@ verbose = 2
 
 [tool.coverage.run]
 branch = true
+relative_files = true
 source = ["src/zero_zoo", "scripts", "tests"]
 
 [tool.coverage.report]
@@ -201,6 +236,7 @@ module = [
     "zero_chex.*",
 ]
 follow_imports = "silent"
+follow_untyped_imports = true
 ignore_missing_imports = true
 disallow_any_explicit = false
 disallow_any_decorated = false

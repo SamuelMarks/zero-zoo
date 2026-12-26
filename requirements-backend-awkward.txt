@@ -1,2 +1,2 @@
+-r requirements-backend-base.txt
 awkward>=2.6.0
-numpy>=1.26.0

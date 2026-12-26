@@ -1,2 +1,2 @@
+-r requirements-backend-base.txt
 pyarrow>=15.0.0
-numpy>=1.26.0

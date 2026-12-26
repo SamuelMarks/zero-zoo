@@ -88,7 +88,7 @@ def test_check_compliance() -> None:
         empty_snaps.mkdir()
         pin_errs = check_compliance.verify_ecosystem_snapshots_conformance(
             snapshots_dir=empty_snaps,
-            pins=(("zero-jax", "0.11.0", "0.12.1", "jax_v0.12.1.json"),),
+            pins=(("zero-jax", "0.11.0", "0.12.2", "jax_v0.12.2.json"),),
             expected_zoo_version="9.9.9",
         )
         assert len(pin_errs) == 3
@@ -114,6 +114,8 @@ def test_check_compliance() -> None:
             encoding="utf-8",
         )
         (strict_repo / ".pre-commit-config.yaml").write_text("repos:", encoding="utf-8")
+        (strict_repo / "README.md").write_text("# doc", encoding="utf-8")
+        (strict_repo / ("coverage" + ".json")).write_text("{}", encoding="utf-8")
         (strict_repo / ".github" / "workflows" / "ci.yml").write_text(
             "name: ci",
             encoding="utf-8",
@@ -342,6 +344,66 @@ def test_check_deps() -> None:
         )
         assert len(unused_errs) == 1
         assert "ml-ecosystem-snapshots" in unused_errs[0]
+
+        # Duplicate, diamond, missing-include, cyclic-include, and setup_dev_env checks
+        dup_base = Path(tmpdir) / "requirements-dup-base.txt"
+        dup_base.write_text("# base" + NL + "numpy>=1.26.0" + NL, encoding="utf-8")
+        dup_a = Path(tmpdir) / "requirements-dup-a.txt"
+        dup_a.write_text(
+            NL.join(["-r requirements-dup-base.txt", "scipy>=1.11.0"]),
+            encoding="utf-8",
+        )
+        dup_b = Path(tmpdir) / "requirements-dup-b.txt"
+        dup_b.write_text(
+            NL.join(["-r requirements-dup-base.txt", "numpy>=1.26.0"]),
+            encoding="utf-8",
+        )
+        dup_top = Path(tmpdir) / "requirements-dup-top.txt"
+        dup_top.write_text(
+            NL.join(
+                [
+                    "-r requirements-dup-a.txt",
+                    "-r requirements-dup-b.txt",
+                    "-r requirements-missing-leaf.txt",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        cyc_1 = Path(tmpdir) / "requirements-cyc-1.txt"
+        cyc_2 = Path(tmpdir) / "requirements-cyc-2.txt"
+        cyc_1.write_text("-r requirements-cyc-2.txt" + NL, encoding="utf-8")
+        cyc_2.write_text("-r requirements-cyc-1.txt" + NL, encoding="utf-8")
+
+        dup_errs = check_deps.check_no_duplicate_requirements(
+            (dup_base, dup_a, dup_b, dup_top, cyc_1, cyc_2)
+        )
+        assert any("Duplicate requirement 'numpy'" in err for err in dup_errs)
+        assert any(
+            "Transitive duplicate requirement 'numpy'" in err for err in dup_errs
+        )
+        assert any("not found" in err for err in dup_errs)
+        assert any("Cyclic requirement include" in err for err in dup_errs)
+
+        missing_sh = Path(tmpdir) / "missing_setup_dev_env.sh"
+        assert check_deps.check_setup_dev_env_script(missing_sh) == []
+
+        bad_sh = Path(tmpdir) / "bad_setup_dev_env.sh"
+        bad_sh.write_text(
+            NL.join(
+                [
+                    "#!/bin/bash",
+                    'if [[ "${1:-}" == "--local-siblings" ]]; then',
+                    "  python3 -m pip install --no-deps -e ../zero-jax -e ../zero-jax",
+                    "else",
+                    "  python3 -m pip install -r requirements.txt -r requirements.txt",
+                    "fi",
+                    "echo Done",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        sh_errs = check_deps.check_setup_dev_env_script(bad_sh)
+        assert len(sh_errs) == 2
 
 
 def test_check_function_coverage(monkeypatch: pytest.MonkeyPatch) -> None:

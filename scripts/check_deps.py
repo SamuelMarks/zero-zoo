@@ -382,13 +382,170 @@ def check_requirements_file(req_path: Path) -> list[str]:
     return errors
 
 
+def _normalize_pkg_name(pkg_name: str) -> str:
+    """Normalize a PEP 503 package identifier to lowercase hyphen-separated form.
+
+    Args:
+        pkg_name: Raw package name extracted from a requirements line.
+
+    Returns:
+        Canonicalized lowercase hyphen-separated package identifier.
+    """
+    return re.sub(r"[-_.]+", "-", pkg_name).lower()
+
+
+def _collect_requirements_entries(
+    req_path: Path,
+    active_stack: frozenset[Path],
+) -> tuple[list[tuple[Path, int, str]], list[str]]:
+    """Recursively collect `(path, lineno, pkg_name)` entries following `-r` includes.
+
+    Args:
+        req_path: Path to the requirements manifest being expanded.
+        active_stack: Ancestor resolved paths currently being expanded, used to detect
+            cyclic `-r` includes without masking diamond duplicates.
+
+    Returns:
+        Pair `(entries, errors)` of expanded package entries and include errors.
+    """
+    resolved = req_path.resolve()
+    if resolved in active_stack:
+        return [], [f"{req_path}:1: Cyclic requirement include '{req_path.name}'."]
+    if not req_path.is_file():
+        return [], [
+            f"{req_path}:1: Included requirements file '{req_path.name}' not found."
+        ]
+
+    entries: list[tuple[Path, int, str]] = []
+    errors: list[str] = []
+    next_stack = active_stack | {resolved}
+
+    for lineno, raw_line in enumerate(
+        req_path.read_text(encoding="utf-8").splitlines(),
+        start=1,
+    ):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(("-r ", "--requirement ")):
+            inc_rel = line.split(maxsplit=1)[1].strip()
+            sub_entries, sub_errs = _collect_requirements_entries(
+                req_path.parent / inc_rel,
+                next_stack,
+            )
+            entries.extend(sub_entries)
+            errors.extend(sub_errs)
+            continue
+        pkg_name = re.split(r"[^A-Za-z0-9_.-]+", line)[0]
+        entries.append((req_path, lineno, pkg_name))
+
+    return entries, errors
+
+
+def check_no_duplicate_requirements(req_files: Sequence[Path]) -> list[str]:
+    """Verify zero duplicate packages across manifests and `-r` include trees.
+
+    Args:
+        req_files: Sequence of `requirements*.txt` files to audit.
+
+    Returns:
+        List of duplicate, missing-include, or cyclic-include error messages.
+    """
+    errors: list[str] = []
+    global_owners: dict[str, tuple[Path, int]] = {}
+
+    for req_path in req_files:
+        for lineno, raw_line in enumerate(
+            req_path.read_text(encoding="utf-8").splitlines(),
+            start=1,
+        ):
+            line = raw_line.strip()
+            if (
+                not line
+                or line.startswith("#")
+                or line.startswith(("-r ", "--requirement "))
+            ):
+                continue
+            pkg_norm = _normalize_pkg_name(re.split(r"[^A-Za-z0-9_.-]+", line)[0])
+            prev = global_owners.get(pkg_norm)
+            if prev is not None:
+                errors.append(
+                    f"{req_path}:{lineno}: Duplicate requirement '{pkg_norm}' "
+                    f"(already declared at {prev[0]}:{prev[1]})."
+                )
+            else:
+                global_owners[pkg_norm] = (req_path, lineno)
+
+        closure_entries, closure_errs = _collect_requirements_entries(
+            req_path,
+            frozenset(),
+        )
+        errors.extend(closure_errs)
+        seen_in_closure: set[str] = set()
+        for src_path, src_lineno, pkg_name in closure_entries:
+            pkg_norm = _normalize_pkg_name(pkg_name)
+            if pkg_norm in seen_in_closure:
+                errors.append(
+                    f"{req_path}:1: Transitive duplicate requirement '{pkg_norm}' "
+                    f"via {src_path}:{src_lineno}."
+                )
+            else:
+                seen_in_closure.add(pkg_norm)
+
+    return errors
+
+
+def check_setup_dev_env_script(
+    script_path: Path = Path("setup_dev_env.sh"),
+) -> list[str]:
+    """Verify `setup_dev_env.sh` has no duplicate `-e`/`-r` pip targets per branch.
+
+    Args:
+        script_path: Path to the `setup_dev_env.sh` shell script.
+
+    Returns:
+        List of duplicate pip target error messages.
+    """
+    if not script_path.is_file():
+        return []
+
+    errors: list[str] = []
+    branch_label = "top"
+    seen_targets: dict[str, set[str]] = {"top": set(), "if": set(), "else": set()}
+
+    for lineno, raw_line in enumerate(
+        script_path.read_text(encoding="utf-8").splitlines(),
+        start=1,
+    ):
+        stripped = raw_line.strip()
+        if stripped.startswith("if "):
+            branch_label = "if"
+        elif stripped == "else":
+            branch_label = "else"
+        elif stripped == "fi":
+            branch_label = "top"
+
+        for flag, target in re.findall(r"(?:^|\s)(-[er])\s+(\S+)", stripped):
+            key = f"{flag} {target}"
+            if key in seen_targets[branch_label]:
+                errors.append(
+                    f"{script_path}:{lineno}: Duplicate pip target '{key}' in "
+                    f"'{branch_label}' branch."
+                )
+            else:
+                seen_targets[branch_label].add(key)
+
+    return errors
+
+
 def check_used_runtime_requirements(
     req_path: Path = Path("requirements.txt"),
     src_targets: Sequence[str] = ("src/zero_zoo", "tests"),
 ) -> list[str]:
     """Verify every runtime package declared in `req_path` is imported by `src_targets`.
 
-    Enforces the "Only depend if you use them" rule across package and zoo test suites.
+    Recursively expands `-r` / `--requirement` includes so composed manifests
+    continue enforcing the "Only depend if you use them" rule.
 
     Args:
         req_path: Path to the runtime `requirements.txt` manifest.
@@ -400,19 +557,12 @@ def check_used_runtime_requirements(
     if not req_path.is_file():
         return []
     used_imports = collect_top_level_imports(src_targets)
-    errors: list[str] = []
-    for lineno, raw_line in enumerate(
-        req_path.read_text(encoding="utf-8").splitlines(),
-        start=1,
-    ):
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        pkg_name = re.split(r"[^A-Za-z0-9_.-]+", line)[0]
-        expected_modules = RUNTIME_PACKAGE_TO_IMPORT.get(pkg_name)
+    entries, errors = _collect_requirements_entries(req_path, frozenset())
+    for entry_path, lineno, pkg_name in entries:
+        expected_modules = RUNTIME_PACKAGE_TO_IMPORT.get(_normalize_pkg_name(pkg_name))
         if expected_modules is not None and not (expected_modules & used_imports):
             errors.append(
-                f"{req_path}:{lineno}: Unused runtime requirement '{pkg_name}'."
+                f"{entry_path}:{lineno}: Unused runtime requirement '{pkg_name}'."
             )
     return errors
 
@@ -432,9 +582,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         errors.extend(check_python_imports(py_file))
 
     if argv is None:
-        for req_file in sorted(Path(".").glob("requirements*.txt")):
+        req_files = sorted(Path(".").glob("requirements*.txt"))
+        for req_file in req_files:
             errors.extend(check_requirements_file(req_file))
+        errors.extend(check_no_duplicate_requirements(req_files))
         errors.extend(check_used_runtime_requirements())
+        errors.extend(check_setup_dev_env_script())
 
     for err in errors:
         print(err)

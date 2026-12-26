@@ -25,8 +25,7 @@ jobs:
     - name: Install Core & Dev Dependencies
       run: |
         python3 -m pip install --upgrade pip
-        python3 -m pip install -r requirements-dev.txt
-        python3 -m pip install -r requirements.txt
+        python3 -m pip install -r requirements-dev.txt -r requirements.txt
         python3 -m pip install --no-deps -e .
 
     - name: Code Formatting & Linting (Ruff)
@@ -73,6 +72,7 @@ jobs:
       with:
         name: coverage-core
         path: .coverage.core
+        include-hidden-files: true
 
   backend-matrix-linux:
     runs-on: ubuntu-latest
@@ -135,8 +135,7 @@ jobs:
     - name: Install Isolated Backend Runtime
       run: |
         python3 -m pip install --upgrade pip
-        python3 -m pip install -r requirements-test.txt
-        python3 -m pip install -r requirements.txt
+        python3 -m pip install -r requirements-test.txt -r requirements.txt
         if [ -n "${{ matrix.reqs }}" ]; then
           python3 -m pip install -r "${{ matrix.reqs }}"
         fi
@@ -153,6 +152,7 @@ jobs:
       with:
         name: coverage-linux-${{ matrix.backend }}
         path: .coverage.linux-${{ matrix.backend }}
+        include-hidden-files: true
 
   backend-matrix-macos-arm64:
     runs-on: macos-latest
@@ -168,8 +168,7 @@ jobs:
     - name: Install Apple Silicon MLX & Zoo Dependencies
       run: |
         python3 -m pip install --upgrade pip
-        python3 -m pip install -r requirements-test.txt
-        python3 -m pip install -r requirements.txt
+        python3 -m pip install -r requirements-test.txt -r requirements.txt
         python3 -m pip install -r requirements-backend-mlx.txt
         python3 -m pip install --no-deps -e .
 
@@ -185,6 +184,7 @@ jobs:
       with:
         name: coverage-macos-arm64
         path: .coverage.macos-arm64
+        include-hidden-files: true
 
   coverage-gate:
     needs: [lint-and-core, backend-matrix-linux, backend-matrix-macos-arm64]

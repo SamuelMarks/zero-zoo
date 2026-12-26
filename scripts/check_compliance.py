@@ -26,7 +26,8 @@ import zero_torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import zero_zoo
 
-SnapshotPinSpec = tuple[str, str, str, str]
+SnapshotCandidateSpec = str | tuple[str, ...]
+SnapshotPinSpec = tuple[str, str, str, SnapshotCandidateSpec]
 
 ECOSYSTEM_SNAPSHOT_PINS: tuple[SnapshotPinSpec, ...] = (
     (
@@ -41,7 +42,12 @@ ECOSYSTEM_SNAPSHOT_PINS: tuple[SnapshotPinSpec, ...] = (
         "0.0.11",
         "switcheroo_custom_v0.0.11.json",
     ),
-    ("zero-jax", zero_jax.__version__, "0.12.1", "jax_v0.12.1.json"),
+    (
+        "zero-jax",
+        zero_jax.__version__,
+        "0.12.2",
+        ("jax_v0.12.2.json", "jax_v0.12.1.json"),
+    ),
     ("zero-flax", zero_flax.__version__, "0.12.12", "flax_nnx_v0.12.12.json"),
     ("zero-pax", zero_pax.__version__, "1.4.0", "pax_v1.4.0.json"),
     ("zero-pytorch", zero_torch.__version__, "2.16.0", "torch_v2.16.0_cpu.json"),
@@ -50,7 +56,7 @@ ECOSYSTEM_SNAPSHOT_PINS: tuple[SnapshotPinSpec, ...] = (
         "zero-tensorflow",
         zero_tensorflow.__version__,
         "2.22.0",
-        "tensorflow_v2.22.0.json",
+        ("tensorflow_v2.22.1.json", "tensorflow_v2.22.0.json"),
     ),
     ("zero-mlx", zero_mlx.__version__, "0.33.0", "mlx_v0.33.0.json"),
     ("zero-chex", zero_chex.__version__, "0.1.92", "chex_v0.1.92.json"),
@@ -103,6 +109,8 @@ _IGNORED_DIR_NAMES: frozenset[str] = frozenset(
     }
 )
 
+_IGNORED_FILE_NAMES: frozenset[str] = frozenset({"coverage.json"})
+
 _DATA_SUFFIXES: frozenset[str] = frozenset({".json", ".yaml", ".yml"})
 
 _TIER2_PLUS_PREFIXES: tuple[str, ...] = (
@@ -145,7 +153,11 @@ def _scan_disallowed_data_files(
     while stack:
         current = stack.pop()
         for entry in sorted(current.iterdir()):
-            if entry.name in _IGNORED_DIR_NAMES or entry.name.endswith(".egg-info"):
+            if (
+                entry.name in _IGNORED_DIR_NAMES
+                or entry.name in _IGNORED_FILE_NAMES
+                or entry.name.endswith(".egg-info")
+            ):
                 continue
             if entry.is_dir():
                 stack.append(entry)
@@ -302,15 +314,20 @@ def verify_ecosystem_snapshots_conformance(
             f"zero_zoo.__version__ mismatch: expected {expected_zoo_version!r}, "
             f"got {zero_zoo.__version__!r}."
         )
-    for pkg_name, actual_ver, expected_ver, snap_name in pins:
+    for pkg_name, actual_ver, expected_ver, snap_spec in pins:
         if actual_ver != expected_ver:
             errors.append(
                 f"{pkg_name} version mismatch: expected {expected_ver!r}, "
                 f"got {actual_ver!r}."
             )
-        snap_path = resolved_dir / snap_name
-        if not snap_path.is_file():
-            errors.append(f"Missing snapshot artifact for {pkg_name}: {snap_path}.")
+        candidates: tuple[str, ...] = (
+            (snap_spec,) if isinstance(snap_spec, str) else snap_spec
+        )
+        if not any((resolved_dir / name).is_file() for name in candidates):
+            errors.append(
+                f"Missing snapshot artifact for {pkg_name}: "
+                f"{resolved_dir / candidates[0]}."
+            )
     return errors
 
 
